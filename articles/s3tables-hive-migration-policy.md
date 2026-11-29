@@ -6,10 +6,10 @@ topics: ["aws", "s3", "s3tables", "iceberg", "athena"]
 published: false
 ---
 <!--
-執筆メモ（公開前に削除）
-- 「（検証後に記載）」を結果で置き換える。想定と違った点は、そのまま違ったと書く
-- 画像は /images/s3tables-hive-migration-policy/ に置く
+公開前の確認
+- スクリーンショットを入れる場合は /images/s3tables-hive-migration-policy/ に置く
 - シリーズの他の記事のURLは公開後に差し込む
+- 後片付け（cleanup.sh）は動作確認後に記述を見直す
 -->
 
 # はじめに
@@ -23,13 +23,23 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 - 移行計画のレビュー（データのコピー前に止めてレポートを確認する機能）で、不整合のあるファイルを事前に見つけられるか
 - 移行ポリシー（`fail` / `drop` / `setNull`）によって、移行結果がどう変わるか
 
-基本的な移行の流れは、[DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)でコンソールを使って紹介されています。本記事では、同記事で扱われていない計画レビューと移行ポリシーを、AWS CLI で確認します。
+基本的な移行の流れは、[DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)でコンソールを使って紹介されています。本記事では、計画レビューと移行ポリシーを中心に確認します。
 
 本記事は、マネージド移行を検証するシリーズの1本目です。
 
 1. 不整合ファイルの事前レビューと移行ポリシー（本記事）
 2. Sync による差分の追従と切り替え
 3. 移行前後のクエリ性能とコンパクション
+
+<br>
+
+# 結論
+今回のデータで確認できたことは次のとおりです。
+
+- 事前レビューで指摘が1件もなくても、移行は失敗することがありました
+- 同じ内容のファイル群でも、サンプルに選ばれるファイルが変わると、事前レビューの結果が変わりました
+- `fail` ポリシーでは、問題のある2ファイルだけでなく、正常な5ファイルも移行されませんでした
+- `setNull` では、移行元の Athena で読めていた500件の値が null になりました。移行の状態は成功で、失敗は0件でした
 
 <br>
 
@@ -42,9 +52,9 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 | Sync | 前回以降の変更分をコピーする（任意、何回でも可） |
 | Complete | 移行先を読み書き可能にする（取り消し不可） |
 
-Start は `planning`（移行元の確認と互換性レポートの出力）、`migrating`（変換してコミット）の順に進みます。`reviewMigrationPlan` を指定すると、`planning` の後の `pendingReview` で止まります。
+Start は `planning`（移行元の確認と互換性レポートの出力）、`migrating`（変換してコミット）の順に進みます。`reviewMigrationPlan` を `true` にすると、`planning` の後の `pendingReview` で止まります。
 
-ここで注意したいのは、`planning` で型を確認する対象が、Glue のテーブル定義とサンプルのデータファイルだとドキュメントに書かれている点です。サンプル以外のファイルにある型の違いは、`pendingReview` の時点では分からない可能性があります。
+ドキュメントには、`planning` で型を確認する対象は、Glue のテーブル定義とサンプルのデータファイルだと書かれています。
 
 移行ポリシーには2つの設定があります。どちらもデフォルトは `fail` で、Start の後には変更できません。
 
@@ -57,19 +67,12 @@ Start は `planning`（移行元の確認と互換性レポートの出力）、
 
 <br>
 
-# 前提条件
-- 東京リージョン（ap-northeast-1）で検証します
-- 移行元、テーブルバケット、レポート用バケットは、同じアカウント・同じリージョンに置く必要があります
-- AWS CLI v2 は `aws s3tables start-table-migration help` が実行できるバージョンを使います
-- Python 3 と `pyarrow` を使います
-- Athena のクエリ結果の出力先は設定済みとします
-- Lake Formation で権限を管理しているアカウントでは、移行先テーブルを参照するユーザーへの権限付与が別途必要です
+# 検証環境
+検証コードは GitHub で公開しています。インフラは Terraform で作成し、移行の API は Python（boto3）から呼び出します。
 
-<br>
+https://github.com/handy-dd18/s3tables-hive-iceberg-migration
 
-# 検証環境の準備
-## 構成
-（検証後に構成図を記載）
+東京リージョン（ap-northeast-1）で、次のリソースを使います。
 
 | リソース | 名前 |
 | --- | --- |
@@ -79,354 +82,183 @@ Start は `planning`（移行元の確認と互換性レポートの出力）、
 | テーブルバケット / 名前空間 | `hive-mig-dest` / `analytics` |
 | 移行用 IAM ロール | `S3TablesMigrationRole` |
 
-<br>
+環境の作成手順は、リポジトリの README を参照してください。Terraform は、記事2と3で使うリソースもまとめて作成します。
 
-## 変数とバケット
-以降のコマンドで使う変数です。シリーズの2本目と3本目でも同じ値を使います。
-
-```bash
-export AWS_REGION=ap-northeast-1
-export ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
-export SRC_BUCKET=hive-mig-src-${ACCOUNT_ID}
-export REPORT_BUCKET=hive-mig-report-${ACCOUNT_ID}
-export GLUE_DB=hive_mig_db
-export TABLE_BUCKET=hive-mig-dest
-export NAMESPACE=analytics
-export ROLE_NAME=S3TablesMigrationRole
-
-aws s3 mb s3://${SRC_BUCKET}
-aws s3 mb s3://${REPORT_BUCKET}
-
-export TABLE_BUCKET_ARN=$(aws s3tables create-table-bucket \
-  --name ${TABLE_BUCKET} --query arn --output text)
-aws s3tables create-namespace \
-  --table-bucket-arn ${TABLE_BUCKET_ARN} --namespace ${NAMESPACE}
-```
-
-Athena から移行先をクエリするため、S3 コンソールのテーブルバケットの画面で、AWS 分析サービスとの統合を有効にします。
-
-<br>
-
-## 移行用 IAM ロール
-移行ジョブは、`migration.s3tables.amazonaws.com` が IAM ロールを引き受けて実行します。ポリシーは[ドキュメントの例](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-setting-up.html)から KMS 関連の権限を除き、今回のリソースに合わせました。
-
-:::details IAM ロールを作成するコマンド
-```bash
-cat > trust-policy.json <<EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": { "Service": "migration.s3tables.amazonaws.com" },
-    "Action": "sts:AssumeRole",
-    "Condition": {
-      "StringEquals": {
-        "aws:SourceAccount": "${ACCOUNT_ID}",
-        "aws:SourceArn": "${TABLE_BUCKET_ARN}"
-      }
-    }
-  }]
-}
-EOF
-
-cat > permission-policy.json <<EOF
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Sid": "ReadSourceTableMetadata",
-      "Effect": "Allow",
-      "Action": ["glue:GetTable", "glue:GetPartitions", "glue:GetColumnStatisticsForPartition"],
-      "Resource": [
-        "arn:aws:glue:${AWS_REGION}:${ACCOUNT_ID}:catalog",
-        "arn:aws:glue:${AWS_REGION}:${ACCOUNT_ID}:database/${GLUE_DB}",
-        "arn:aws:glue:${AWS_REGION}:${ACCOUNT_ID}:table/${GLUE_DB}/*"
-      ]
-    },
-    {
-      "Sid": "ListSourceBucket",
-      "Effect": "Allow",
-      "Action": "s3:ListBucket",
-      "Resource": "arn:aws:s3:::${SRC_BUCKET}"
-    },
-    {
-      "Sid": "ReadSourceObjects",
-      "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:GetObjectVersion"],
-      "Resource": "arn:aws:s3:::${SRC_BUCKET}/hive/*"
-    },
-    {
-      "Sid": "WriteReports",
-      "Effect": "Allow",
-      "Action": "s3:PutObject",
-      "Resource": "arn:aws:s3:::${REPORT_BUCKET}/migration-reports/*"
-    },
-    {
-      "Sid": "CreateDestinationTable",
-      "Effect": "Allow",
-      "Action": ["s3tables:CreateTable", "s3tables:TagResource", "s3tables:PutTableEncryption", "s3tables:PutTableStorageClass"],
-      "Resource": "${TABLE_BUCKET_ARN}"
-    },
-    {
-      "Sid": "WriteDestinationTable",
-      "Effect": "Allow",
-      "Action": [
-        "s3tables:GetTable", "s3tables:GetTableMetadataLocation", "s3tables:UpdateTableMetadataLocation",
-        "s3tables:GetTableData", "s3tables:PutTableData", "s3tables:PutTableMaintenanceConfiguration"
-      ],
-      "Resource": "${TABLE_BUCKET_ARN}/table/*"
-    }
-  ]
-}
-EOF
-
-export ROLE_ARN=$(aws iam create-role --role-name ${ROLE_NAME} \
-  --assume-role-policy-document file://trust-policy.json \
-  --query Role.Arn --output text)
-aws iam put-role-policy --role-name ${ROLE_NAME} \
-  --policy-name S3TablesMigrationPolicy \
-  --policy-document file://permission-policy.json
-```
+:::message
+Athena から移行先テーブルを参照するには、AWS 分析サービスとの統合（`s3tablescatalog` カタログ）が必要です。今回は Terraform でテーブルバケットを作成しただけでは有効にならず、移行先へのクエリが `CATALOG_NOT_FOUND` になりました。[ドキュメントの AWS CLI の手順](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html#integrate-cli)でカタログを作成しています。
 :::
 
-移行を実行するユーザー側にも、`s3tables:StartTableMigration` などの移行 API の権限と、このロールに対する `iam:PassRole` が必要です。
-
 <br>
 
-## 不整合を含むテストデータ
-500行の Parquet ファイルを7個作ります。
+## テストデータ
+同じパーティション（`dt=2026-11-01`）に、500行の Parquet ファイルを7個置きます。Glue テーブルでは、`customer_id` を `int` で定義しています。
 
 | ファイル | 内容 | order_id |
 | --- | --- | --- |
 | `part-000`〜`part-004` | Glue の定義どおり | 1〜2500 |
 | `extra_column` | 定義にない `audit` 列がある | 2501〜3000 |
-| `type_mismatch` | `int` の `customer_id` を int64 で持つ | 3001〜3500 |
+| `type_mismatch` | `customer_id` を INT64 で持つ | 3001〜3500 |
 
-:::details gen_data.py
-```python:gen_data.py
-import os
-import random
-from datetime import datetime, timedelta
-
-import pyarrow as pa
-import pyarrow.parquet as pq
-
-random.seed(0)
-STATUSES = ["created", "paid", "shipped", "cancelled"]
-SCHEMA = pa.schema([
-    ("order_id", pa.int64()),
-    ("customer_id", pa.int32()),
-    ("amount", pa.float64()),
-    ("status", pa.string()),
-    ("ordered_at", pa.timestamp("us")),
-])
-
-def make_rows(start_id, n, dt):
-    base = datetime.strptime(dt, "%Y-%m-%d")
-    return {
-        "order_id": list(range(start_id, start_id + n)),
-        "customer_id": [random.randint(1, 10000) for _ in range(n)],
-        "amount": [round(random.uniform(100, 50000), 2) for _ in range(n)],
-        "status": [random.choice(STATUSES) for _ in range(n)],
-        "ordered_at": [base + timedelta(seconds=random.randint(0, 86399)) for _ in range(n)],
-    }
-
-def write(path, rows, schema=SCHEMA):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    pq.write_table(pa.table(rows, schema=schema), path, compression="snappy")
-
-if __name__ == "__main__":
-    dt = "2026-11-01"
-    d = f"out/orders_dirty/dt={dt}"
-    for i in range(5):
-        write(f"{d}/part-{i:03d}.parquet", make_rows(1 + i * 500, 500, dt))
-
-    rows = make_rows(2501, 500, dt)
-    rows["audit"] = ["batch-x"] * 500
-    write(f"{d}/extra_column.parquet", rows, SCHEMA.append(pa.field("audit", pa.string())))
-
-    write(f"{d}/type_mismatch.parquet", make_rows(3001, 500, dt),
-          SCHEMA.set(1, pa.field("customer_id", pa.int64())))
-```
-:::
+`type_mismatch` の `customer_id` は 1〜10000 の値で、すべて `int` の範囲に収まります。
 
 ```bash
-python3 gen_data.py
-aws s3 cp out/orders_dirty/ s3://${SRC_BUCKET}/hive/orders_dirty/ --recursive
+python3 policy.py setup
 ```
 
-Athena で Hive テーブルを作成します。
+移行前に、移行元の Hive テーブルを Athena で集計しました。
 
 ```sql
-CREATE DATABASE IF NOT EXISTS hive_mig_db;
-
-CREATE EXTERNAL TABLE hive_mig_db.orders_dirty (
-  order_id    bigint,
-  customer_id int,
-  amount      double,
-  status      string,
-  ordered_at  timestamp
-)
-PARTITIONED BY (dt string)
-STORED AS PARQUET
-LOCATION 's3://hive-mig-src-<アカウントID>/hive/orders_dirty/';
-
-MSCK REPAIR TABLE hive_mig_db.orders_dirty;
+SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
 ```
 
-移行元を Athena で読むとどうなるかも、比較のために確認します。
+| `count(*)` | `count(customer_id)` | `sum(amount)` |
+| --- | --- | --- |
+| 3500 | 3500 | 8.536022414000005E7 |
 
-```sql
-SELECT count(*), count(customer_id), sum(amount) FROM hive_mig_db.orders_dirty;
-```
-
-（検証後に記載：型の違うファイルを含んだ状態で、移行元のクエリが成功するか）
+型の違うファイルがあってもクエリは成功し、`customer_id` は3,500件すべて値がありました。
 
 <br>
 
 # 検証1：事前レビューで何が分かるか
-## 計画レビュー付きで移行を開始する
-移行ポリシーはデフォルトの `fail` のまま、`--review-migration-plan` を付けて開始します。
+移行ポリシーはデフォルトの `fail` のまま、`reviewMigrationPlan` を `true` にして移行を開始します。
 
 ```bash
-export OUTPUT='{"bucket":"arn:aws:s3:::'${REPORT_BUCKET}'","prefixes":{"tableCompatibilityReport":"migration-reports/","objectCompatibilityReport":"migration-reports/","objectMigrationReport":"migration-reports/"}}'
-export SOURCE='{"glueTable":{"catalogId":"'${ACCOUNT_ID}'","databaseName":"'${GLUE_DB}'","tableName":"orders_dirty"}}'
-
-export MIGRATION_ID=$(aws s3tables start-table-migration \
-  --role-arn ${ROLE_ARN} \
-  --destination-table '{"tableBucketARN":"'${TABLE_BUCKET_ARN}'","namespace":"'${NAMESPACE}'","name":"orders_dirty_fail"}' \
-  --source-type glueTable --source "${SOURCE}" \
-  --migration-output "${OUTPUT}" \
-  --review-migration-plan \
-  --query migrationId --output text)
-
-aws s3tables get-table-migration --migration-id ${MIGRATION_ID}
+python3 policy.py review
 ```
 
-（検証後に記載：`pendingReview` までの状態の変化と所要時間、`planningStatistics` に当たる統計値）
+## 1回目：型の違うファイルがサンプルになった場合
+`pendingReview` では止まらず、開始から約1分で `failed` になりました。
 
-## 互換性レポートを確認する
-レポートは、指定したプレフィックスの下の、移行 ID ごとのフォルダに出力されます。
+```json
+"failureReason": {
+  "code": "sourceNotSupported",
+  "detail": "UNSUPPORTED_COLUMNS"
+}
+```
+
+出力されたレポートを確認できたのは、テーブル互換性レポートだけでした。`schemaInference.sample` の行から、サンプルに使われたのは `type_mismatch.parquet` だと分かります。`customer_id` には、次の指摘が出ていました。
+
+> Converting the sample file's type to the destination type can change or lose values, and incompatibleValuesPolicy is fail. Set incompatibleValuesPolicy to setNull, define a type in the request schema that keeps every value of the sample file's type, or rewrite the source objects.
+
+`failureReason` のコードは `sourceNotSupported` ですが、原因を特定できたのはテーブル互換性レポートでした。一方、`extra_column` の `audit` 列についての指摘はありませんでした。
+
+## 2回目：正常なファイルがサンプルになった場合
+1回目は、7ファイルのうち `type_mismatch` を最後にアップロードしていました。そこで、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004`）、別の移行先テーブル名でもう一度実行しました。
 
 ```bash
-aws s3 cp s3://${REPORT_BUCKET}/migration-reports/${MIGRATION_ID}/ \
-  reports/${MIGRATION_ID}/ --recursive
-find reports/${MIGRATION_ID} -type f
+python3 policy.py touch-normal
+python3 policy.py review --table orders_dirty_fail_2
 ```
 
-| レポート | 出力されるタイミング | 形式と内容 |
+今回は約1分で `pendingReview` になりました。サンプルは `part-004.parquet` に変わっています。
+
+| 確認した項目 | 結果 |
+| --- | --- |
+| テーブル互換性レポート | すべての列が `lossless`。`customer_id` のサンプルの型は INT32 |
+| サンプルの検証 | `Schema validation passed.` |
+| オブジェクト互換性レポート | 7件すべて `planned` で、指摘なし |
+| `invalidFindings` | なし |
+| 移行先テーブル | 作成済みで0件 |
+
+`type_mismatch` と `extra_column` は移行元に残ったままですが、レポートには指摘がありませんでした。
+
+2回とも、最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は2回だけで、サンプルの選び方が仕様として決まっているかは分かりません。2回目はキーの並び順で最後の `type_mismatch` が選ばれなかったため、単純に並び順の最後を選んでいるわけではなさそうです。
+
+## 承認すると失敗した
+指摘のない状態で、移行を承認します。
+
+```bash
+python3 policy.py approve <migrationId>
+```
+
+`queued`、`migrating` と進み、承認から約1分で `failed` になりました。`failureReason` のコードは `objectMigrationReport` です。移行できたファイルは0件、失敗は7件で、移行先も0件でした。
+
+object migration report の内容は次のとおりです。
+
+| ファイル | `error_code` | 内容 |
 | --- | --- | --- |
-| table compatibility report | `planning` の終了時 | ヘッダー付き CSV。列ごとの型の変換や、テーブル定義の問題 |
-| object compatibility report | `planning` の終了時 | ヘッダーなし CSV。移行元オブジェクトごとの移行可否 |
-| object migration report | 移行の終了時 | ヘッダーなし CSV。オブジェクトごとの結果と、適用された変換 |
+| `extra_column` | `schemaIncompatible` | `Fail:UnmatchedSourceFields`（`audit`） |
+| `type_mismatch` | `schemaIncompatible` | `Incompatible:Int64ToInt32`（500件） |
+| `part-000`〜`part-004` | `skipped` | 同じグループの別のファイルが失敗したため、移行されなかった |
 
-確認する点は次の3つです。
+正常なファイルのメッセージは次のとおりです。
 
-- `audit` 列と、`customer_id` の型の違いが、この時点のレポートに出ているか
-- サンプルに使われたファイル（`schemaInference.sample` の行）がどれか
-- この時点の移行先テーブルにデータがないか
+> S3 Tables didn't migrate this object because another object in its group failed. Fix the failed object, and then run a sync. Cause: schemaIncompatible.
 
-（検証後に記載：レポートの該当行、サンプルのファイル名、検出できた不整合とできなかった不整合）
+ドキュメントには、失敗した移行でもコミット済みのデータは移行先に残るとあります。今回はコミットされたデータがなく、正常なファイルの分も移行されませんでした。何を単位とした「グループ」なのかは、レポートからは分かりませんでした。今回の7ファイルは同じパーティションにあるため、複数のパーティションがある場合の挙動は未確認です。
 
-<br>
-
-## 承認して fail ポリシーの結果を見る
-```bash
-aws s3tables update-table-migration \
-  --migration-id ${MIGRATION_ID} --requested-state queued
-
-aws s3tables get-table-migration --migration-id ${MIGRATION_ID}
-```
-
-（検証後に記載：最終状態、`failureReason`、object migration report の2ファイルの行）
-
-ドキュメントには、失敗した移行でも、コミット済みのデータは移行先に残るとあります。Athena で行数を確認します。
-
-```sql
-SELECT count(*), min(order_id), max(order_id)
-FROM "s3tablescatalog/hive-mig-dest"."analytics"."orders_dirty_fail";
-```
-
-（検証後に記載：残った行数と、どのファイルの行か）
+なお、この移行の `hasValidPlan` は `true` でした。ドキュメントによると、原因を直してから Sync で再開できます。本記事では再開までは試していません。
 
 <br>
 
 # 検証2：drop / setNull で移行する
-同じ移行元を、ポリシーを変えて別のテーブルに移行します。
+同じ移行元を、ポリシーを変えて別のテーブルに移行します。この検証は、1回目の事前レビューの直後（正常なファイルを再アップロードする前）に実行したため、サンプルは `type_mismatch` です。
+
+```python
+"dataMigration": {
+    "migrationPolicies": {
+        "unmatchedSourceFieldsPolicy": "drop",
+        "incompatibleValuesPolicy": "setNull",
+    }
+}
+```
 
 ```bash
-export RELAXED_ID=$(aws s3tables start-table-migration \
-  --role-arn ${ROLE_ARN} \
-  --destination-table '{"tableBucketARN":"'${TABLE_BUCKET_ARN}'","namespace":"'${NAMESPACE}'","name":"orders_dirty_relaxed"}' \
-  --source-type glueTable --source "${SOURCE}" \
-  --data-migration '{"migrationPolicies":{"unmatchedSourceFieldsPolicy":"drop","incompatibleValuesPolicy":"setNull"}}' \
-  --migration-output "${OUTPUT}" \
-  --query migrationId --output text)
-
-aws s3tables get-table-migration --migration-id ${RELAXED_ID}
+python3 policy.py relaxed
 ```
 
-`type_mismatch` の `customer_id` は 1〜10000 の値で、どれも `int` の範囲に収まります。値が収まっていても null になるのかを、ファイルごとに割り当てた `order_id` の範囲で確認します。
+約1分45秒で `succeeded` になり、7ファイルすべてが移行されました。ファイルごとに割り当てた `order_id` の範囲で、移行先を集計した結果は次のとおりです。
 
-```sql
-SELECT
-  CASE
-    WHEN order_id <= 2500 THEN 'normal'
-    WHEN order_id <= 3000 THEN 'extra_column'
-    ELSE 'type_mismatch'
-  END AS source_file,
-  count(*) AS cnt,
-  count(customer_id) AS non_null_customer_id
-FROM "s3tablescatalog/hive-mig-dest"."analytics"."orders_dirty_relaxed"
-GROUP BY 1;
-```
+| ファイル | 件数 | `customer_id` が null でない件数 |
+| --- | --- | --- |
+| 正常（5個） | 2500 | 2500 |
+| `extra_column` | 500 | 500 |
+| `type_mismatch` | 500 | **0** |
 
-（検証後に記載：結果、`audit` 列の有無、object migration report の `result_message`）
+移行先テーブルに `audit` 列はありません。object migration report には、適用された変換がファイルごとに記録されていました。
+
+| ファイル | `result_message` の `transformations` |
+| --- | --- |
+| `extra_column` | `{"Drop:UnmatchedSourceFields":["audit"]}` |
+| `type_mismatch` | `{"Incompatible:Int64ToInt32":[{"fId":2,"n":500}]}` |
+| 正常（5個） | なし |
+
+## 範囲内の値も null になる
+`type_mismatch` の値はすべて `int` の範囲内でしたが、500件すべてが null になりました。この結果から、非互換かどうかは個々の値ではなく、ファイル上の型で判断されていると考えられます。
+
+テーブル互換性レポートにも、サンプルと同じ形式でこの列を保存しているファイルでは、null を書き込むという説明がありました。ただし、対象になるファイルと件数は、このレポートには示されていませんでした。
+
+移行元と移行先を比べると、次のようになります。
+
+| Athena での読み取り先 | 件数 | `customer_id` が null でない件数 |
+| --- | --- | --- |
+| 移行元の Hive テーブル | 3500 | 3500 |
+| 移行先の Iceberg テーブル | 3500 | 3000 |
+
+件数は一致していて、移行の状態は `succeeded`、`objectsFailedMigration` は0です。件数と状態だけを確認していると、値が失われたことに気づけません。
 
 <br>
 
 # 検証結果のまとめ
-（検証後に記載）
 
-| ファイル | 事前レビューでの検出 | fail / fail の結果 | drop / setNull の結果 |
+| ファイル | 事前レビュー（サンプルが正常な場合） | fail / fail の結果 | drop / setNull の結果 |
 | --- | --- | --- | --- |
-| 正常（5個） | | | |
-| `extra_column` | | | |
-| `type_mismatch` | | | |
+| 正常（5個） | 指摘なし | `skipped` | すべて移行 |
+| `extra_column` | 指摘なし | 失敗 | `audit` 列を除いて移行 |
+| `type_mismatch` | 指摘なし（サンプルになった回は検出） | 失敗 | `customer_id` を null にして移行 |
 
-ここには、結果をもとに次の点を書きます。
+この結果から、移行する場合は次の確認をしておくのがよいと考えます。
 
-- 事前レビューだけで移行可否を判断できるか。できない場合は、何を追加で確認すべきか
-- `setNull` を使う場合の注意点（移行が成功しても値が失われていないかを、どう確認するか）
+- **事前レビューの通過だけで、移行できると判断しない**：今回、指摘がない状態から承認した移行は失敗しました。全ファイルのスキーマは、別の方法で確認する必要があります（本記事では、その方法は検証していません）。
+- **移行元のクエリが成功することを、根拠にしない**：Athena で読めたファイルが、移行では非互換と判定されました。
+- **`setNull` を使う場合は、object migration report と列ごとの値を確認する**：移行元と移行先で、件数に加えて、列ごとの null でない件数や集計値を比べます。
 
-<br>
-
-# 後片付け
-2本目の記事を続けて検証する場合は、バケット、テーブルバケット、名前空間、IAM ロール、Glue データベースを残します。
-
-```bash
-for t in orders_dirty_fail orders_dirty_relaxed; do
-  aws s3tables delete-table --table-bucket-arn ${TABLE_BUCKET_ARN} --namespace ${NAMESPACE} --name ${t}
-done
-aws glue delete-table --database-name ${GLUE_DB} --name orders_dirty
-```
-
-:::details シリーズの検証をすべて終えた後の削除
-```bash
-aws s3tables delete-namespace --table-bucket-arn ${TABLE_BUCKET_ARN} --namespace ${NAMESPACE}
-aws s3tables delete-table-bucket --table-bucket-arn ${TABLE_BUCKET_ARN}
-aws glue delete-database --name ${GLUE_DB}
-aws s3 rb s3://${SRC_BUCKET} --force
-aws s3 rb s3://${REPORT_BUCKET} --force
-aws iam delete-role-policy --role-name ${ROLE_NAME} --policy-name S3TablesMigrationPolicy
-aws iam delete-role --role-name ${ROLE_NAME}
-```
-:::
+いずれも、500行のファイル7個を1つのパーティションに置いた構成で確認した結果です。移行元の読み取りは Athena だけを確認しました。範囲外の値、ほかの型の組み合わせ、複数パーティションは確認していません。
 
 <br>
 
 # おわりに
-（検証後に記載）
+事前レビューは、テーブル定義やサンプルの問題をコピー前に見つける機能としては使えます。ただし、すべてのファイルを検査するものとしては扱えないことが分かりました。次の記事では、Sync でファイルの追加・削除・上書きがどう扱われるかを確認します。
 
 <br>
 
@@ -435,3 +267,4 @@ aws iam delete-role --role-name ${ROLE_NAME}
 - [Data type mappings for table migration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-data-type-mappings.html)
 - [Migration reports and statistics](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-reports.html)
 - [Setting up table migration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-setting-up.html)
+- [Integrating Amazon S3 Tables with AWS analytics services](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html)
