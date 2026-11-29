@@ -1,5 +1,5 @@
 ---
-title: "S3 TablesのHive→Iceberg移行：不整合ファイルは事前レビューで見つかるのか"
+title: "S3 TablesのHive移行は不整合ファイルを事前に検出できるか"
 emoji: "🔍"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["aws", "s3", "s3tables", "iceberg", "athena"]
@@ -34,11 +34,12 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 <br>
 
 # 結論
-今回のデータで確認できたことは次のとおりです。
+不整合のあるファイルは、事前レビューで見つけられるとは限りません。500行の Parquet ファイル7個を1つのパーティションに置いた構成で、次のことを確認しました。
 
-- 事前レビューで指摘が1件もなくても、移行は失敗することがありました
-- 同じ内容のファイル群でも、サンプルに選ばれるファイルが変わると、事前レビューの結果が変わりました
+- 事前レビューの指摘が1件もない状態で承認した移行が、失敗しました
+- 正常なファイルを同じ内容で再アップロードしてから事前レビューをやり直すと、サンプルに選ばれたファイルと、レビューの結果の両方が変わりました
 - `fail` ポリシーでは、問題のある2ファイルだけでなく、正常な5ファイルも移行されませんでした
+- `drop` では、移行先のスキーマにない列を除いて移行されました
 - `setNull` では、移行元の Athena で読めていた500件の値が null になりました。移行の状態は成功で、失敗は0件でした
 
 <br>
@@ -101,6 +102,8 @@ Athena から移行先テーブルを参照するには、AWS 分析サービス
 
 `type_mismatch` の `customer_id` は 1〜10000 の値で、すべて `int` の範囲に収まります。
 
+次のコマンドで、テストデータを用意します。
+
 ```bash
 python3 policy.py setup
 ```
@@ -108,25 +111,25 @@ python3 policy.py setup
 移行前に、移行元の Hive テーブルを Athena で集計しました。
 
 ```sql
-SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
+SELECT count(*), count(customer_id) FROM orders_dirty;
 ```
 
-| `count(*)` | `count(customer_id)` | `sum(amount)` |
-| --- | --- | --- |
-| 3500 | 3500 | 8.536022414000005E7 |
+| `count(*)` | `count(customer_id)` |
+| --- | --- |
+| 3500 | 3500 |
 
 型の違うファイルがあってもクエリは成功し、`customer_id` は3,500件すべて値がありました。
 
 <br>
 
-# 検証1：事前レビューで何が分かるか
+# 事前レビューで分かること
 移行ポリシーはデフォルトの `fail` のまま、`reviewMigrationPlan` を `true` にして移行を開始します。
 
 ```bash
 python3 policy.py review
 ```
 
-## 1回目：型の違うファイルがサンプルになった場合
+## 型の違うファイルがサンプルになった1回目
 `pendingReview` では止まらず、開始から約1分で `failed` になりました。
 
 ```json
@@ -140,9 +143,9 @@ python3 policy.py review
 
 > Converting the sample file's type to the destination type can change or lose values, and incompatibleValuesPolicy is fail. Set incompatibleValuesPolicy to setNull, define a type in the request schema that keeps every value of the sample file's type, or rewrite the source objects.
 
-`failureReason` のコードは `sourceNotSupported` ですが、原因を特定できたのはテーブル互換性レポートでした。一方、`extra_column` の `audit` 列についての指摘はありませんでした。
+`failureReason` の `sourceNotSupported` よりも具体的な原因が、このレポートに示されていました。一方、`extra_column` の `audit` 列についての指摘はありませんでした。サンプルの `type_mismatch` には、`audit` 列がありません。
 
-## 2回目：正常なファイルがサンプルになった場合
+## 正常なファイルがサンプルになった2回目
 1回目は、7ファイルのうち `type_mismatch` を最後にアップロードしていました。そこで、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004`）、別の移行先テーブル名でもう一度実行しました。
 
 ```bash
@@ -157,14 +160,14 @@ python3 policy.py review --table orders_dirty_fail_2
 | テーブル互換性レポート | すべての列が `lossless`。`customer_id` のサンプルの型は INT32 |
 | サンプルの検証 | `Schema validation passed.` |
 | オブジェクト互換性レポート | 7件すべて `planned` で、指摘なし |
-| `invalidFindings` | なし |
+| `invalidFindings`（移行を妨げる指摘の件数） | なし |
 | 移行先テーブル | 作成済みで0件 |
 
 `type_mismatch` と `extra_column` は移行元に残ったままですが、レポートには指摘がありませんでした。
 
-2回とも、最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は2回だけで、サンプルの選び方が仕様として決まっているかは分かりません。2回目はキーの並び順で最後の `type_mismatch` が選ばれなかったため、単純に並び順の最後を選んでいるわけではなさそうです。
+2回とも、最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は2回だけで、サンプルの選び方が仕様として決まっているかは分かりません。2回目に選ばれた `part-004` は、キーの並び順では `type_mismatch` より前です。そのため、単純に並び順の最後を選んでいるわけではなさそうです。
 
-## 承認すると失敗した
+## 移行を承認した結果
 指摘のない状態で、移行を承認します。
 
 ```bash
@@ -191,8 +194,8 @@ object migration report の内容は次のとおりです。
 
 <br>
 
-# 検証2：drop / setNull で移行する
-同じ移行元を、ポリシーを変えて別のテーブルに移行します。この検証は、1回目の事前レビューの直後（正常なファイルを再アップロードする前）に実行したため、サンプルは `type_mismatch` です。
+# drop / setNull での移行
+この検証のサンプルは `type_mismatch` です。実行したのは、1回目の事前レビューの直後（正常なファイルを再アップロードする前）です。同じ移行元を、ポリシーを変えて別のテーブルに移行します。
 
 ```python
 "dataMigration": {
@@ -223,10 +226,10 @@ python3 policy.py relaxed
 | `type_mismatch` | `{"Incompatible:Int64ToInt32":[{"fId":2,"n":500}]}` |
 | 正常（5個） | なし |
 
-## 範囲内の値も null になる
+## int の範囲内にある値の扱い
 `type_mismatch` の値はすべて `int` の範囲内でしたが、500件すべてが null になりました。この結果から、非互換かどうかは個々の値ではなく、ファイル上の型で判断されていると考えられます。
 
-テーブル互換性レポートにも、サンプルと同じ形式でこの列を保存しているファイルでは、null を書き込むという説明がありました。ただし、対象になるファイルと件数は、このレポートには示されていませんでした。
+テーブル互換性レポートには、サンプルと同じ形式でこの列を保存しているファイルには null を書き込む、という説明もありました。ただし、対象になるファイルと件数は、このレポートには示されていませんでした。
 
 移行元と移行先を比べると、次のようになります。
 
@@ -241,17 +244,19 @@ python3 policy.py relaxed
 
 # 検証結果のまとめ
 
-| ファイル | 事前レビュー（サンプルが正常な場合） | fail / fail の結果 | drop / setNull の結果 |
+| ファイル | 指摘の有無（正常ファイルがサンプルの回） | fail / fail の結果 | drop / setNull の結果 |
 | --- | --- | --- | --- |
 | 正常（5個） | 指摘なし | `skipped` | すべて移行 |
 | `extra_column` | 指摘なし | 失敗 | `audit` 列を除いて移行 |
-| `type_mismatch` | 指摘なし（サンプルになった回は検出） | 失敗 | `customer_id` を null にして移行 |
+| `type_mismatch` | 指摘なし | 失敗 | `customer_id` を null にして移行 |
 
-この結果から、移行する場合は次の確認をしておくのがよいと考えます。
+`type_mismatch` がサンプルになった回の事前レビューでは、`customer_id` に指摘が出ました。drop / setNull の結果も、`type_mismatch` がサンプルの回のものです。
 
-- **事前レビューの通過だけで、移行できると判断しない**：今回、指摘がない状態から承認した移行は失敗しました。全ファイルのスキーマは、別の方法で確認する必要があります（本記事では、その方法は検証していません）。
-- **移行元のクエリが成功することを、根拠にしない**：Athena で読めたファイルが、移行では非互換と判定されました。
-- **`setNull` を使う場合は、object migration report と列ごとの値を確認する**：移行元と移行先で、件数に加えて、列ごとの null でない件数や集計値を比べます。
+この結果から、移行する場合は次の点に注意が必要だと考えます。
+
+- 事前レビューを通過しても、移行できるとは限りません。今回は、指摘がない状態で承認した移行が失敗しました。全ファイルのスキーマは、別の方法で確認する必要があります（本記事では、その方法は検証していません）。
+- 移行元のクエリが成功しても、移行できるとは限りません。Athena で読めたファイルが、移行では非互換と判定されました。
+- `setNull` を使う場合は、object migration report と列ごとの値の確認が必要です。移行元と移行先で、件数に加えて、列ごとの null でない件数や集計値を比べます。
 
 いずれも、500行のファイル7個を1つのパーティションに置いた構成で確認した結果です。移行元の読み取りは Athena だけを確認しました。範囲外の値、ほかの型の組み合わせ、複数パーティションは確認していません。
 
