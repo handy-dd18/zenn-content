@@ -3,7 +3,8 @@ title: "S3 TablesのHive移行でSyncはファイルの追加・削除・上書�
 emoji: "🔄"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["aws", "s3", "s3tables", "iceberg", "athena"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 本記事は、Amazon S3 Tables で AWS Glue Data Catalog の Apache Hive テーブルを Apache Iceberg テーブルへ移行する機能（マネージド移行）の検証です。機能の概要や参考記事は、[1本目の記事](https://zenn.dev/ariseanalytics/articles/s3tables-hive-migration-policy)で紹介しています。
