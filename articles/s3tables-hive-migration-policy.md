@@ -17,15 +17,22 @@ Amazon S3 Tables で、AWS Glue Data Catalog の Apache Hive テーブルを Apa
 
 https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migration-of-apache-hive-tables-to-apache-iceberg/
 
-長く運用している Hive テーブルには、途中で列が増えたファイルや、型の違うファイルが混ざっていることがあります。
-本記事では、そのようなファイルがある場合に、次の2点を確認します。
+この機能は、AWS Glue Data Catalog に登録した Parquet 形式の Hive 外部テーブルを、S3 Tables の Iceberg テーブルへ移したい場合に使えます。データのコピーや型の変換は S3 Tables の移行ジョブとして実行されるため、利用者が変換用の計算リソースを用意する必要はありません。移行元のテーブルは変更されず、移行ジョブの実行中も読み書きできます。
 
-- 移行計画のレビュー（データのコピー前に止めてレポートを確認する機能）で、不整合のあるファイルを事前に見つけられるか
+移行は、大まかに次の流れで実施します。
+
+1. Start で移行元を確認してから、移行先テーブルを作成してデータをコピーします。データをコピーする前に止めて、計画をレビューすることもできます。
+2. Sync で前回以降の変更分をコピーします（任意で、何回でも実行できます）。
+3. Complete で移行先を読み書きできる状態にします（取り消しはできません）。
+
+コンソールを使った基本的な移行の流れは、[DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)で紹介されています。
+
+長く運用している Hive テーブルには、途中で列が増えたファイルや、型の違うファイルが混ざっていることがあります。本記事では、このようなファイルが同じパーティションに混ざっている場合を対象に、Start の手順で次の2点を確認します。
+
+- データをコピーする前の計画レビューで、不整合のあるファイルを見つけられるか
 - 移行ポリシー（`fail` / `drop` / `setNull`）によって、移行結果がどう変わるか
 
-基本的な移行の流れは、[DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)でコンソールを使って紹介されています。本記事では、計画レビューと移行ポリシーを中心に確認します。
-
-本記事は、マネージド移行を検証するシリーズの1本目です。
+本記事は、マネージド移行の検証を3つに分けたシリーズの1本目です。
 
 1. 不整合ファイルの事前レビューと移行ポリシー（本記事）
 2. Sync による差分の追従と切り替え
@@ -44,15 +51,7 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 
 <br>
 
-# 移行の流れと移行ポリシー
-移行は3段階で進みます。移行元のデータはコピーされるだけで、移行元テーブルは変更されません。
-
-| 段階 | 内容 |
-| --- | --- |
-| Start | 移行先テーブルを作成し、データをコピーする |
-| Sync | 前回以降の変更分をコピーする（任意、何回でも可） |
-| Complete | 移行先を読み書き可能にする（取り消し不可） |
-
+# 計画レビューと移行ポリシー
 Start は `planning`（移行元の確認と互換性レポートの出力）、`migrating`（変換してコミット）の順に進みます。`reviewMigrationPlan` を `true` にすると、`planning` の後の `pendingReview` で止まります。
 
 ドキュメントには、`planning` で型を確認する対象は、Glue のテーブル定義とサンプルのデータファイルだと書かれています。
