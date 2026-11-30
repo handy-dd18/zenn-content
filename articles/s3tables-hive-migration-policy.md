@@ -3,7 +3,8 @@ title: "S3 TablesのHive移行は不整合ファイルを事前に検出でき�
 emoji: "🔍"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["aws", "s3", "s3tables", "iceberg", "athena"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 Amazon S3 Tables で、AWS Glue Data Catalog の Apache Hive テーブルを Apache Iceberg テーブルへ移行する機能（マネージド移行）が提供されました。
