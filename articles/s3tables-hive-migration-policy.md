@@ -85,9 +85,9 @@ Start は、移行元の確認と互換性レポートの出力を行う `planni
 | `unmatchedSourceFieldsPolicy` | 移行先のスキーマにない列 | 移行が失敗する | `drop` は列を除いて移行する |
 | `incompatibleValuesPolicy` | 移行先の型で保持できない値 | 移行が失敗する | `setNull` は null を書き込む |
 
-API の説明では、`setNull` の場合、あるファイルの列の型が移行先の型と非互換だと、そのファイルの列全体が null になります。必須の列や、移行が対応していない型は、`setNull` でも失敗します。また、`drop` を指定すると、Glue のパーティションの場所の外にあるファイルは移行されません（本記事では確認していません）。
+API の説明では、`setNull` の場合、あるファイルの列の型が移行先の型と非互換だと、そのファイルの列全体が null になります。この動作は検証3で確認します。
 
-何が不整合になるかは、移行先のスキーマを基準に決まります。スキーマは Start のリクエストで指定できます。指定しない場合は移行元から推定され、すべての列が null を許可する設定になります。本記事の検証では、スキーマを指定していません。
+何が不整合になるかは、移行先のスキーマを基準に決まります。スキーマは、`StartTableMigration` API の `destinationTable.schema` で指定できます（指定方法は [API リファレンス](https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_StartTableMigration.html)を参照してください）。指定しない場合は移行元から推定され、すべての列が null を許可する設定になります。本記事の検証では、スキーマを指定していません。
 
 型の変換ルールでは、`bigint` を `int` にするような型を狭める変換は非互換（Incompatible）に分類されます。ファイルの型が Glue の列の型と異なる場合にも、同じルールが適用されます。
 
@@ -167,33 +167,7 @@ migrationId: e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4
 23:28:43 pendingReview
 ```
 
-`review` と `relaxed` は、同じ [Start の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172) を使います。API（`StartTableMigration`）に渡すリクエストは次の形です。`name` は移行先テーブル名です。移行ポリシーは指定しないと `fail` になります。
-
-:::details StartTableMigration のリクエスト例
-```json
-{
-  "roleARN": "arn:aws:iam::<アカウントID>:role/S3TablesMigrationRole",
-  "destinationTable": {
-    "tableBucketARN": "arn:aws:s3tables:ap-northeast-1:<アカウントID>:bucket/hive-mig-dest",
-    "namespace": "analytics",
-    "name": "orders_dirty_fail"
-  },
-  "sourceType": "glueTable",
-  "source": {
-    "glueTable": { "catalogId": "<アカウントID>", "databaseName": "hive_mig_db", "tableName": "orders_dirty" }
-  },
-  "reviewMigrationPlan": true,
-  "migrationOutput": {
-    "bucket": "arn:aws:s3:::hive-mig-report-<アカウントID>",
-    "prefixes": {
-      "tableCompatibilityReport": "migration-reports/",
-      "objectCompatibilityReport": "migration-reports/",
-      "objectMigrationReport": "migration-reports/"
-    }
-  }
-}
-```
-:::
+`review` と `relaxed` は、同じ [Start の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172) を使います。スクリプトは AWS CLI を実行せず、Python の boto3 から S3 Tables の API を呼び出します。実際に呼び出す内容は、各検証のコマンドの下に示します。
 
 Start や承認の後は、[10秒ごとに状態を取得](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L190-L203)し、`succeeded`、`failed`、`cancelled` のいずれかになるまで待ちます。`review` は `pendingReview` でも止まります。その後、出力されたレポートを手元の `results/reports/<migrationId>/` に [ダウンロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L206-L216)します。
 
@@ -287,7 +261,35 @@ SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
 python3 policy.py review
 ```
 
-このコマンドは、移行先テーブル名を `orders_dirty_fail` として、`reviewMigrationPlan` が `true` の Start を実行します。状態が止まった後に、移行先を `SELECT count(*) FROM orders_dirty_fail` で確認します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L38-L40)）。移行先への SQL は、Athena のカタログ `s3tablescatalog/hive-mig-dest`、データベース `analytics` で実行します。
+このコマンドを実行すると、次の `StartTableMigration` API が呼び出されます。
+
+```python
+boto3.client("s3tables", region_name="ap-northeast-1").start_table_migration(
+    roleARN="arn:aws:iam::<アカウントID>:role/S3TablesMigrationRole",
+    destinationTable={
+        "tableBucketARN": "arn:aws:s3tables:ap-northeast-1:<アカウントID>:bucket/hive-mig-dest",
+        "namespace": "analytics",
+        "name": "orders_dirty_fail",  # --table で指定した名前
+    },
+    sourceType="glueTable",
+    source={"glueTable": {
+        "catalogId": "<アカウントID>",
+        "databaseName": "hive_mig_db",
+        "tableName": "orders_dirty",
+    }},
+    reviewMigrationPlan=True,  # 計画レビューを指定
+    migrationOutput={
+        "bucket": "arn:aws:s3:::hive-mig-report-<アカウントID>",
+        "prefixes": {
+            "tableCompatibilityReport": "migration-reports/",
+            "objectCompatibilityReport": "migration-reports/",
+            "objectMigrationReport": "migration-reports/",
+        },
+    },
+)
+```
+
+移行ポリシー（`dataMigration.migrationPolicies`）は指定していないので、デフォルトの `fail` になります。レスポンスの `migrationId` を表示した後は、`get_table_migration(migrationId=...)` で状態を確認します。状態が止まった後に、移行先を `SELECT count(*) FROM orders_dirty_fail` で確認します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L38-L40)）。移行先への SQL は、Athena のカタログ `s3tablescatalog/hive-mig-dest`、データベース `analytics` で実行します。2回目と3回目の `review` で変わるのは、`name` の値だけです。
 
 ## 型の違うファイルがサンプルの場合
 ### 状態
@@ -457,9 +459,20 @@ python3 policy.py approve e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4
 
 ID は移行を開始するたびに変わるので、手元の `review` で表示された値を指定してください。このコマンドは、次の処理を実行します（[コマンド](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L43-L45)、[承認の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L185-L187)）。
 
-1. `UpdateTableMigration` API に `requestedState` として `queued` を指定し、移行を承認する
+1. 次の `UpdateTableMigration` API を呼び出し、移行を承認する
 2. 移行が終わるまで待つ
-3. 移行先を次の SQL で確認する
+3. 移行先を SQL で確認する
+
+承認で呼び出す内容は次のとおりです。
+
+```python
+boto3.client("s3tables", region_name="ap-northeast-1").update_table_migration(
+    migrationId="e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4",  # approve の引数
+    requestedState="queued",  # 承認。取り消す場合は "cancelled"
+)
+```
+
+移行後の確認に使う SQL は次のとおりです。
 
 ```sql
 SELECT count(*), min(order_id), max(order_id) FROM orders_dirty_fail_2;
@@ -497,20 +510,22 @@ SELECT count(*), min(order_id), max(order_id) FROM orders_dirty_fail_2;
 ## 手順
 検証1と同じ移行元を、ポリシーを変えて別のテーブルに移行します。実行したのは、検証1の1回目の直後（正常なファイルを再アップロードする前）で、サンプルは `type_mismatch.parquet` です。計画レビューでは止めていません。
 
-```python
-"dataMigration": {
-    "migrationPolicies": {
-        "unmatchedSourceFieldsPolicy": "drop",
-        "incompatibleValuesPolicy": "setNull",
-    }
-}
-```
-
 ```bash
 python3 policy.py relaxed
 ```
 
-このコマンドは、移行先テーブル名を `orders_dirty_relaxed`、`reviewMigrationPlan` を `false` にして、上の移行ポリシーを指定した Start を実行します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L65-L78)）。移行後に、`DESCRIBE orders_dirty_relaxed` で列を確認し、次の SQL でファイルごとに割り当てた `order_id` の範囲を使って集計します。
+このコマンドは、検証1の `review` と同じ `start_table_migration` を呼び出します。違うのは次の3点で、ほかの引数は同じです。
+
+```python
+    destinationTable={..., "name": "orders_dirty_relaxed"},
+    reviewMigrationPlan=False,  # 計画レビューで止めない
+    dataMigration={"migrationPolicies": {
+        "unmatchedSourceFieldsPolicy": "drop",
+        "incompatibleValuesPolicy": "setNull",
+    }},
+```
+
+呼び出しのコードは次のリンクで確認できます（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L65-L78)）。移行後に、`DESCRIBE orders_dirty_relaxed` で列を確認し、次の SQL でファイルごとに割り当てた `order_id` の範囲を使って集計します。
 
 ```sql
 SELECT CASE WHEN order_id <= 2500 THEN 'normal'
@@ -585,5 +600,6 @@ fail / fail の結果は、正常なファイルがサンプルになった計�
 - [How to migrate a table to S3 Tables](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-how-it-works.html)
 - [Data type mappings for table migration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-data-type-mappings.html)
 - [Migration reports and statistics](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-reports.html)
+- [StartTableMigration（API リファレンス）](https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_StartTableMigration.html)
 - [Setting up table migration](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-setting-up.html)
 - [Integrating Amazon S3 Tables with AWS analytics services](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html)
