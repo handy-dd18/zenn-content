@@ -120,32 +120,121 @@ https://github.com/handy-dd18/s3tables-hive-iceberg-migration
 Athena から移行先テーブルを参照するには、AWS 分析サービスとの統合（`s3tablescatalog` カタログ）が必要です。今回は Terraform でテーブルバケットを作成しただけでは有効にならず、移行先へのクエリが `CATALOG_NOT_FOUND` になりました。[ドキュメントの AWS CLI の手順](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html#integrate-cli)でカタログを作成しています。
 :::
 
+## スクリプトと引数
+検証は、リポジトリの [`policy.py`](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L81-L92) に操作名を指定して実行します。操作は1つずつ実行する形にしています。
+
+```bash
+python3 policy.py <操作> [引数]
+```
+
+| 操作 | 実行する内容 | 引数 |
+| --- | --- | --- |
+| `setup` | テストデータを作成して移行元に配置する | なし |
+| `review` | 計画レビューを指定して Start を実行する | `--table <移行先テーブル名>`（省略可） |
+| `approve` | 計画レビューで止まった移行を承認する | `<migrationId>`（必須） |
+| `relaxed` | `drop` と `setNull` を指定して Start を実行する | なし |
+| `touch-normal` | 正常な5ファイルを再アップロードする | なし |
+| `touch-extra` | `extra_column.parquet` を再アップロードする | なし |
+
+引数に指定する値は次のとおりです。
+
+| 引数 | 指定する値 |
+| --- | --- |
+| `--table` | 移行ジョブが作成する移行先テーブルの名前。まだ存在しない名前を指定します。省略すると `orders_dirty_fail` になります。本記事では、2回目に `orders_dirty_fail_2`、3回目に `orders_dirty_fail_extra` を指定しました |
+| `<migrationId>` | 承認する移行の ID。`review` を実行すると、最初の行に表示されます。状態が `pendingReview` の移行を指定します |
+
+`review` の表示は次のようになります。この場合は、`e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4` が `<migrationId>` です。
+
+```text
+migrationId: e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4
+23:27:30 planning
+23:28:43 pendingReview
+```
+
+`review` と `relaxed` は、同じ [Start の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172) を使います。API（`StartTableMigration`）に渡すリクエストは次の形です。`name` は移行先テーブル名です。移行ポリシーは指定しないと `fail` になります。
+
+:::details StartTableMigration のリクエスト例
+```json
+{
+  "roleARN": "arn:aws:iam::<アカウントID>:role/S3TablesMigrationRole",
+  "destinationTable": {
+    "tableBucketARN": "arn:aws:s3tables:ap-northeast-1:<アカウントID>:bucket/hive-mig-dest",
+    "namespace": "analytics",
+    "name": "orders_dirty_fail"
+  },
+  "sourceType": "glueTable",
+  "source": {
+    "glueTable": { "catalogId": "<アカウントID>", "databaseName": "hive_mig_db", "tableName": "orders_dirty" }
+  },
+  "reviewMigrationPlan": true,
+  "migrationOutput": {
+    "bucket": "arn:aws:s3:::hive-mig-report-<アカウントID>",
+    "prefixes": {
+      "tableCompatibilityReport": "migration-reports/",
+      "objectCompatibilityReport": "migration-reports/",
+      "objectMigrationReport": "migration-reports/"
+    }
+  }
+}
+```
+:::
+
+Start や承認の後は、[10秒ごとに状態を取得](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L190-L203)し、`succeeded`、`failed`、`cancelled` のいずれかになるまで待ちます。`review` は `pendingReview` でも止まります。その後、出力されたレポートを手元の `results/reports/<migrationId>/` に [ダウンロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L206-L216)します。
+
 ## テストデータ
 同じパーティション（`dt=2026-11-01`）に、500行の Parquet ファイルを7個置きます。Glue テーブルでは、`customer_id` を `int` で定義しています。
 
 | ファイル | 内容 | order_id |
 | --- | --- | --- |
-| `part-000`〜`part-004` | Glue の定義どおり | 1〜2500 |
-| `extra_column` | 定義にない `audit` 列がある | 2501〜3000 |
-| `type_mismatch` | `customer_id` を INT64 で持つ | 3001〜3500 |
+| `part-000.parquet`〜`part-004.parquet` | Glue の定義どおり | 1〜2500 |
+| `extra_column.parquet` | 定義にない `audit` 列がある | 2501〜3000 |
+| `type_mismatch.parquet` | `customer_id` を INT64 で持つ | 3001〜3500 |
 
-`type_mismatch` の `customer_id` は 1〜10000 の値で、すべて `int` の範囲に収まります。
+ファイルは Snappy で圧縮し、`s3://hive-mig-src-<アカウントID>/hive/orders_dirty/dt=2026-11-01/` に置きます。
 
-次のコマンドで、テストデータを用意します。
+### 列構成
+正常なファイルと、Glue テーブルの列は次のとおりです。`dt` はパーティション列で、値は Parquet ファイルには含めず、パスで表します。
+
+| 列 | Glue テーブルの型 | Parquet ファイルの型 | 値 |
+| --- | --- | --- | --- |
+| `order_id` | `bigint` | INT64 | 上の表の範囲の連番 |
+| `customer_id` | `int` | INT32 | 1〜10000 の乱数 |
+| `amount` | `double` | DOUBLE | 100〜50000 の乱数（小数第2位まで） |
+| `status` | `string` | STRING | `created`、`paid`、`shipped`、`cancelled` のいずれか |
+| `ordered_at` | `timestamp` | TIMESTAMP（マイクロ秒、タイムゾーンなし） | `dt` の日の中の時刻 |
+| `dt`（パーティション列） | `string` | なし | `2026-11-01` |
+
+不整合のある2ファイルは、次の点だけが異なります。
+
+| ファイル | 正常なファイルとの違い |
+| --- | --- |
+| `extra_column.parquet` | STRING の `audit` 列を追加（値はすべて `batch-x`） |
+| `type_mismatch.parquet` | `customer_id` が INT32 ではなく INT64 |
+
+`type_mismatch.parquet` の `customer_id` は 1〜10000 の値で、すべて `int` の範囲に収まります。定義は、[列の型](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/datagen.py#L8-L14)、[値の生成](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/datagen.py#L17-L25)、[7ファイルの生成](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L15-L27)、[Glue テーブル](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/terraform/glue.tf#L1-L51)を参照してください。
+
+### テストデータの配置
 
 ```bash
 python3 policy.py setup
 ```
 
-移行前に、移行元の Hive テーブルを Athena で集計しました。
+このコマンドは、次の処理を順に実行します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L30-L35)）。
+
+1. 7つのファイルを手元の `data/orders_dirty/` に作成する
+2. 移行元バケットにキーの並び順で [アップロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L50-L56)する（`extra_column.parquet` が最初、`type_mismatch.parquet` が最後）
+3. Athena で `MSCK REPAIR TABLE orders_dirty` を実行し、パーティションを登録する
+4. Athena で、移行元を次の SQL で集計する
 
 ```sql
-SELECT count(*), count(customer_id) FROM orders_dirty;
+SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
 ```
 
-| `count(*)` | `count(customer_id)` |
-| --- | --- |
-| 3500 | 3500 |
+| `count(*)` | `count(customer_id)` | `sum(amount)` |
+| --- | --- | --- |
+| 3500 | 3500 | 8.536022414000005E7 |
+
+`sum(amount)` は、この後の比較には使っていません。
 
 型の違うファイルがあってもクエリは成功し、`customer_id` は3,500件すべて値がありました。
 
@@ -154,9 +243,9 @@ SELECT count(*), count(customer_id) FROM orders_dirty;
 
 | 検証 | 確認すること | 移行ポリシー | サンプルになったファイル |
 | --- | --- | --- | --- |
-| 検証1 | 計画レビューで不整合を検知できるか | `fail` | 1回目は `type_mismatch`、2回目は `part-004`、3回目は `extra_column` |
-| 検証2 | 指摘がない状態から移行すると、どうなるか | `fail` | `part-004`（検証1の2回目の移行を承認） |
-| 検証3 | 移行結果がどう変わり、何が失われるか | `drop` と `setNull` | `type_mismatch` |
+| 検証1 | 計画レビューで不整合を検知できるか | `fail` | 1回目は `type_mismatch.parquet`、2回目は `part-004.parquet`、3回目は `extra_column.parquet` |
+| 検証2 | 指摘がない状態から移行すると、どうなるか | `fail` | `part-004.parquet`（検証1の2回目の移行を承認） |
+| 検証3 | 移行結果がどう変わり、何が失われるか | `drop` と `setNull` | `type_mismatch.parquet` |
 
 実際には、掲載順と異なる次の順で実行しました。検証3を正常なファイルの再アップロードより後に実行すると、サンプルが変わる可能性があります。
 
@@ -180,6 +269,8 @@ SELECT count(*), count(customer_id) FROM orders_dirty;
 python3 policy.py review
 ```
 
+このコマンドは、移行先テーブル名を `orders_dirty_fail` として、`reviewMigrationPlan` が `true` の Start を実行します。状態が止まった後に、移行先を `SELECT count(*) FROM orders_dirty_fail` で確認します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L38-L40)）。移行先への SQL は、Athena のカタログ `s3tablescatalog/hive-mig-dest`、データベース `analytics` で実行します。
+
 ## 型の違うファイルがサンプルの場合
 `pendingReview` では止まらず、開始から約1分で `failed` になりました。
 
@@ -193,16 +284,20 @@ python3 policy.py review
 取得できたレポートは、テーブル互換性レポートだけでした。`schemaInference.sample` の行から、サンプルに使われたのは `type_mismatch.parquet` だと分かります。`customer_id` には、次の指摘が出ていました。
 
 > Converting the sample file's type to the destination type can change or lose values, and incompatibleValuesPolicy is fail. Set incompatibleValuesPolicy to setNull, define a type in the request schema that keeps every value of the sample file's type, or rewrite the source objects.
+>
+> 日本語訳：サンプルファイルの型を移行先の型に変換すると、値が変わったり失われたりする可能性があり、`incompatibleValuesPolicy` は `fail` です。`incompatibleValuesPolicy` を `setNull` にするか、サンプルファイルの型のすべての値を保持できる型をリクエストのスキーマで定義するか、移行元のオブジェクトを書き直してください。
 
-`failureReason` の `sourceNotSupported` よりも具体的な原因が、このレポートに示されていました。一方、`extra_column` の `audit` 列についての指摘はありませんでした。サンプルの `type_mismatch` には、`audit` 列がありません。
+`failureReason` の `sourceNotSupported` よりも具体的な原因が、このレポートに示されていました。一方、`extra_column.parquet` の `audit` 列についての指摘はありませんでした。サンプルの `type_mismatch.parquet` には、`audit` 列がありません。
 
 ## 正常なファイルがサンプルの場合
-1回目は、7ファイルのうち `type_mismatch` を最後にアップロードしていました。そこで、サンプルに使われるファイルを変えて確認するために、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004`）、別の移行先テーブル名でもう一度実行しました。
+1回目は、7ファイルのうち `type_mismatch.parquet` を最後にアップロードしていました。そこで、サンプルに使われるファイルを変えて確認するために、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004.parquet`）、別の移行先テーブル名でもう一度実行しました。
 
 ```bash
 python3 policy.py touch-normal
 python3 policy.py review --table orders_dirty_fail_2
 ```
+
+`touch-normal` は、`setup` で手元に作成した `part-000.parquet`〜`part-004.parquet` を、この順に同じキーへアップロードします（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L49-L54)）。2行目は、移行先テーブル名を `orders_dirty_fail_2` にして、1回目と同じ処理を実行します。
 
 今回は約1分で `pendingReview` になりました。サンプルは `part-004.parquet` に変わっています。
 
@@ -214,10 +309,10 @@ python3 policy.py review --table orders_dirty_fail_2
 | `invalidFindings` | なし |
 | 移行先テーブル | 作成済みで0件 |
 
-`type_mismatch` と `extra_column` は移行元に残ったままですが、レポートには指摘がありませんでした。
+`type_mismatch.parquet` と `extra_column.parquet` は移行元に残ったままですが、レポートには指摘がありませんでした。
 
 ## 列を追加したファイルがサンプルの場合
-定義にない列があるファイルをサンプルにするため、環境を作り直してテストデータを用意した後、`extra_column` だけを同じキーへ再アップロードしました。
+定義にない列があるファイルをサンプルにするため、環境を作り直してテストデータを用意した後、`extra_column.parquet` だけを同じキーへ再アップロードしました。
 
 ```bash
 python3 policy.py setup
@@ -225,24 +320,28 @@ python3 policy.py touch-extra
 python3 policy.py review --table orders_dirty_fail_extra
 ```
 
+`touch-extra` は、`extra_column.parquet` だけを同じキーへアップロードします（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L57-L62)）。`review` では、移行先テーブル名を `orders_dirty_fail_extra` にします。
+
 `pendingReview` では止まらず、約50秒で `failed` になりました。`failureReason` は、型の違うファイルがサンプルの場合と同じです。
 
 取得できたレポートは、テーブル互換性レポートだけでした。サンプルは `extra_column.parquet` で、`audit` 列には次の指摘が出ていました。
 
 > The destination schema has no column for this column of the sample file, and unmatchedSourceFieldsPolicy is fail. Set unmatchedSourceFieldsPolicy to drop, add the column to the AWS Glue table, or rewrite the source objects without it.
+>
+> 日本語訳：移行先のスキーマには、サンプルファイルのこの列に対応する列がなく、`unmatchedSourceFieldsPolicy` は `fail` です。`unmatchedSourceFieldsPolicy` を `drop` にするか、AWS Glue テーブルに列を追加するか、この列を除いて移行元のオブジェクトを書き直してください。
 
-`customer_id` のサンプルの型は INT32 で、型の指摘はありませんでした。サンプルではない `type_mismatch` の型の違いは、検知されていません。また、移行先テーブルを参照すると `TABLE_NOT_FOUND` になりました。
+`customer_id` のサンプルの型は INT32 で、型の指摘はありませんでした。サンプルではない `type_mismatch.parquet` の型の違いは、検知されていません。また、移行先テーブルを参照すると `TABLE_NOT_FOUND` になりました。
 
 ## 結果から分かること
 型の違いと定義にない列は、どちらも、そのファイルがサンプルになった回では検知できました。サンプル以外だった回では検知できず、検証前に考えていたとおりでした。
 
 | 回 | サンプル | 型の違い | 定義にない列 | 結果の状態 |
 | --- | --- | --- | --- | --- |
-| 1回目 | `type_mismatch` | 検知 | 指摘なし | `failed` |
-| 2回目 | `part-004` | 指摘なし | 指摘なし | `pendingReview` |
-| 3回目 | `extra_column` | 指摘なし | 検知 | `failed` |
+| 1回目 | `type_mismatch.parquet` | 検知 | 指摘なし | `failed` |
+| 2回目 | `part-004.parquet` | 指摘なし | 指摘なし | `pendingReview` |
+| 3回目 | `extra_column.parquet` | 指摘なし | 検知 | `failed` |
 
-3回とも、最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は3回だけで、サンプルの選び方が仕様として決まっているかは分かりません。3回目に選ばれた `extra_column` は、キーの並び順では7ファイルの先頭です。2回目の `part-004` も、並び順の最後ではありません。そのため、単純に並び順の最後を選んでいるわけではなさそうです。
+3回とも、最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は3回だけで、サンプルの選び方が仕様として決まっているかは分かりません。3回目に選ばれた `extra_column.parquet` は、キーの並び順では7ファイルの先頭です。2回目の `part-004.parquet` も、並び順の最後ではありません。そのため、単純に並び順の最後を選んでいるわけではなさそうです。
 
 <br>
 
@@ -253,7 +352,17 @@ python3 policy.py review --table orders_dirty_fail_extra
 指摘のない状態で、移行を承認します。
 
 ```bash
-python3 policy.py approve <migrationId>
+python3 policy.py approve e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4
+```
+
+引数は、検証1の2回目の `review` で表示された `migrationId` です。実行するたびに値が変わるので、手元で表示された値を指定してください。このコマンドは、次の処理を実行します（[コマンド](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L43-L45)、[承認の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L185-L187)）。
+
+1. `UpdateTableMigration` API に `requestedState` として `queued` を指定し、移行を承認する
+2. 移行が終わるまで待つ
+3. 移行先を次の SQL で確認する
+
+```sql
+SELECT count(*), min(order_id), max(order_id) FROM orders_dirty_fail_2;
 ```
 
 ## 結果
@@ -263,13 +372,15 @@ python3 policy.py approve <migrationId>
 
 | ファイル | `error_code` | 内容 |
 | --- | --- | --- |
-| `extra_column` | `schemaIncompatible` | `Fail:UnmatchedSourceFields`（`audit`） |
-| `type_mismatch` | `schemaIncompatible` | `Incompatible:Int64ToInt32`（500件） |
-| `part-000`〜`part-004` | `skipped` | 同じグループの別のファイルが失敗したため、移行されなかった |
+| `extra_column.parquet` | `schemaIncompatible` | `Fail:UnmatchedSourceFields`（`audit`） |
+| `type_mismatch.parquet` | `schemaIncompatible` | `Incompatible:Int64ToInt32`（500件） |
+| `part-000.parquet`〜`part-004.parquet` | `skipped` | 同じグループの別のファイルが失敗したため、移行されなかった |
 
 正常なファイルのメッセージは次のとおりです。
 
 > S3 Tables didn't migrate this object because another object in its group failed. Fix the failed object, and then run a sync. Cause: schemaIncompatible.
+>
+> 日本語訳：同じグループの別のオブジェクトが失敗したため、S3 Tables はこのオブジェクトを移行しませんでした。失敗したオブジェクトを修正してから、Sync を実行してください。原因：`schemaIncompatible`。
 
 ## 結果から分かること
 計画レビューで指摘がなくても、移行は失敗しました。不整合のある2ファイルは、移行の実行時に検知されています。
@@ -284,7 +395,7 @@ python3 policy.py approve <migrationId>
 不整合があっても移行を続ける設定にすると、移行結果がどう変わるかを確認します。
 
 ## 手順
-検証1と同じ移行元を、ポリシーを変えて別のテーブルに移行します。実行したのは、検証1の1回目の直後（正常なファイルを再アップロードする前）で、サンプルは `type_mismatch` です。計画レビューでは止めていません。
+検証1と同じ移行元を、ポリシーを変えて別のテーブルに移行します。実行したのは、検証1の1回目の直後（正常なファイルを再アップロードする前）で、サンプルは `type_mismatch.parquet` です。計画レビューでは止めていません。
 
 ```python
 "dataMigration": {
@@ -299,21 +410,33 @@ python3 policy.py approve <migrationId>
 python3 policy.py relaxed
 ```
 
+このコマンドは、移行先テーブル名を `orders_dirty_relaxed`、`reviewMigrationPlan` を `false` にして、上の移行ポリシーを指定した Start を実行します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L65-L78)）。移行後に、`DESCRIBE orders_dirty_relaxed` で列を確認し、次の SQL でファイルごとに割り当てた `order_id` の範囲を使って集計します。
+
+```sql
+SELECT CASE WHEN order_id <= 2500 THEN 'normal'
+            WHEN order_id <= 3000 THEN 'extra_column'
+            ELSE 'type_mismatch' END AS source_file,
+       count(*) AS cnt,
+       count(customer_id) AS non_null_customer_id
+FROM orders_dirty_relaxed
+GROUP BY 1 ORDER BY 1;
+```
+
 ## 結果
 約1分45秒で `succeeded` になり、7ファイルすべてが移行されました。ファイルごとに割り当てた `order_id` の範囲で、移行先を集計した結果は次のとおりです。
 
 | ファイル | 件数 | `customer_id` が null でない件数 |
 | --- | --- | --- |
 | 正常（5個） | 2500 | 2500 |
-| `extra_column` | 500 | 500 |
-| `type_mismatch` | 500 | **0** |
+| `extra_column.parquet` | 500 | 500 |
+| `type_mismatch.parquet` | 500 | **0** |
 
 移行先テーブルに `audit` 列はありません。オブジェクト移行レポートには、適用された変換がファイルごとに記録されていました。
 
 | ファイル | `result_message` の `transformations` |
 | --- | --- |
-| `extra_column` | `{"Drop:UnmatchedSourceFields":["audit"]}` |
-| `type_mismatch` | `{"Incompatible:Int64ToInt32":[{"fId":2,"n":500}]}` |
+| `extra_column.parquet` | `{"Drop:UnmatchedSourceFields":["audit"]}` |
+| `type_mismatch.parquet` | `{"Incompatible:Int64ToInt32":[{"fId":2,"n":500}]}` |
 | 正常（5個） | なし |
 
 移行元と移行先を比べると、次のようになります。
@@ -324,7 +447,7 @@ python3 policy.py relaxed
 | 移行先の Iceberg テーブル | 3500 | 3000 |
 
 ## 結果から分かること
-`type_mismatch` の値はすべて `int` の範囲内でしたが、500件すべてが null になりました。これは、列の型が非互換なファイルでは列全体が null になる、という API の説明と合う結果です。値が範囲内かどうかを確認しても、null になるかは判断できません。
+`type_mismatch.parquet` の値はすべて `int` の範囲内でしたが、500件すべてが null になりました。これは、列の型が非互換なファイルでは列全体が null になる、という API の説明と合う結果です。値が範囲内かどうかを確認しても、null になるかは判断できません。
 
 テーブル互換性レポートには、サンプルと同じ形式でこの列を保存しているファイルには null を書き込む、という説明もありました。ただし、対象になるファイルと件数は、このレポートには示されていませんでした。
 
@@ -338,10 +461,10 @@ python3 policy.py relaxed
 | ファイル | 計画レビュー：そのファイルがサンプル | 計画レビュー：サンプル以外 | fail / fail の結果 | drop / setNull の結果 |
 | --- | --- | --- | --- | --- |
 | 正常（5個） | 指摘なし | 指摘なし | `skipped` | すべて移行 |
-| `extra_column` | 検知 | 指摘なし | 失敗 | `audit` 列を除いて移行 |
-| `type_mismatch` | 検知 | 指摘なし | 失敗 | `customer_id` を null にして移行 |
+| `extra_column.parquet` | 検知 | 指摘なし | 失敗 | `audit` 列を除いて移行 |
+| `type_mismatch.parquet` | 検知 | 指摘なし | 失敗 | `customer_id` を null にして移行 |
 
-fail / fail の結果は、正常なファイルがサンプルになった計画レビューを承認したものです。drop / setNull の移行では、`type_mismatch` がサンプルでした。
+fail / fail の結果は、正常なファイルがサンプルになった計画レビューを承認したものです。drop / setNull の移行では、`type_mismatch.parquet` がサンプルでした。
 
 この結果から、移行する場合は次の点に注意が必要だと考えます。
 
