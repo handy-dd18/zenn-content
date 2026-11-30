@@ -5,13 +5,6 @@ type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["aws", "s3", "s3tables", "iceberg", "athena"]
 published: false
 ---
-<!--
-公開前の確認
-- スクリーンショットを入れる場合は /images/s3tables-hive-migration-policy/ に置く
-- シリーズの他の記事のURLは公開後に差し込む
-- 後片付け（cleanup.sh）は動作確認後に記述を見直す
--->
-
 # はじめに
 Amazon S3 Tables で、AWS Glue Data Catalog の Apache Hive テーブルを Apache Iceberg テーブルへ移行する機能（マネージド移行）が提供されました。
 
