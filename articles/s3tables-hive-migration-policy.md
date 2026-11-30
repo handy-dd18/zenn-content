@@ -32,7 +32,7 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 本記事はマネージド移行の検証を3つに分けたシリーズの1本目です。
 
 1. 不整合ファイルの計画レビューと移行ポリシー（本記事）
-2. Sync による差分の追従と切り替え
+2. [Sync による差分の追従と切り替え](https://zenn.dev/ariseanalytics/articles/s3tables-hive-migration-sync)
 3. 移行前後のクエリ性能とコンパクション
 
 <br>
