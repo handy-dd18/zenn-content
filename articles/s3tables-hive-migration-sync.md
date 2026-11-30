@@ -63,15 +63,15 @@ Hive テーブルを使うバッチには、ファイルを追加するだけで
 ドキュメントでは Sync は次のように説明されています。
 
 - 前回の Start / Sync 以降に変わったオブジェクトとパーティションだけをコピーする
-- 移行元で削除されたオブジェクトのデータは、移行先からも削除する
-- 前回の Start / Sync 以降に上書きされたオブジェクトは、内容が同じでも失敗する（バージョニングを有効にしたバケットでも同じ）
+- 移行元で削除されたオブジェクトのデータは移行先からも削除する
+- 前回の Start / Sync 以降に上書きされたオブジェクトは内容が同じでも失敗する（バージョニングを有効にしたバケットでも同じ）
 
 移行先は Complete まで読み取り専用です。Complete は取り消せず、実行後は Sync もできません。
 
 料金は初回の移行が無料で、Sync も移行ごとに最初の500回（開始から3か月以内）は無料です。移行先のストレージとリクエストには、S3 Tables の料金がかかります。
 
 ## Iceberg のデータファイルとコミット
-Sync の結果を読むために、[Iceberg の仕様](https://iceberg.apache.org/spec/)の次の点を確認しておきます。
+Sync の結果を読むために[Iceberg の仕様](https://iceberg.apache.org/spec/)の次の点を確認しておきます。
 
 Iceberg では、一度書いたデータファイルを書き換えません。
 
@@ -94,7 +94,7 @@ Iceberg では、一度書いたデータファイルを書き換えません。
 どちらを使うかは書き込む側の処理で決まります。また[移行の仕組みのドキュメント](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-how-it-works.html)では、移行ジョブはデータの再圧縮と小さいファイルの統合（コンパクション）をしてコミットすると説明されています。そのため移行先の1つのデータファイルには、移行元の複数のファイルの行が入ります。
 
 ## 移行レポートと統計値
-Start と Sync は、移行元の確認を行う `planning` と、データを変換してコミットする `migrating` の順に進みます。結果は指定したバケットにレポートとして出力され、今回の検証で確認するのは次の2つです。
+Start と Sync は、移行元の確認を行う `planning` とデータを変換してコミットする `migrating` の順に進みます。結果は指定したバケットにレポートとして出力され、今回の検証で確認するのは次の2つです。
 
 | レポート | 出力されるタイミング | ドキュメントの説明 |
 | --- | --- | --- |
@@ -107,12 +107,12 @@ Start と Sync は、移行元の確認を行う `planning` と、データを�
 >
 > 日本語訳：移行ジョブが処理を試みたすべての移行元オブジェクトについて、移行されたかどうか、データがどう変換されたか、失敗した理由を一覧にします。
 
-同じページには、Sync の統計値は追加または再移行（re-migrate）したオブジェクトを数えるという説明もあります。一方で、どの条件のオブジェクトが再び処理の対象になるかの説明は、移行のドキュメントで確認した範囲では見つかりませんでした。
+同じページにはSync の統計値は追加または再移行（re-migrate）したオブジェクトを数えるという説明もあります。一方で、どの条件のオブジェクトが再び処理の対象になるかの説明は、移行のドキュメントで確認した範囲では見つかりませんでした。
 
 移行の状態は `GetTableMigration` という API で取得します。レスポンスには、移行できたファイル数（`objectsMigrated`）などの統計値が含まれます。
 
 ## Sync の結果の読み方
-Sync を実行するたびに、次の順で結果を確認します。
+Sync を実行するたびに次の順で結果を確認します。
 
 | 順 | 確認するもの | 分かること |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ Sync を実行するたびに、次の順で結果を確認します。
 3と4を分けて確認するのは、レポートに載ったファイルと、移行先で書き換わったファイルが同じとは限らないためです（検証1で確認します）。
 
 ## 移行先のデータファイルの確認
-Iceberg テーブルには、テーブルの内部情報を参照できるメタデータテーブルがあります。移行先の確認には、次の2つを Athena で参照します。
+Iceberg テーブルにはテーブルの内部情報を参照できるメタデータテーブルがあります。移行先の確認には次の2つを Athena で参照します。
 
 | メタデータテーブル | 内容 | 分かること |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ Iceberg テーブルには、テーブルの内部情報を参照できるメタ
 
 # 検証の準備
 ## 検証の全体像
-このシリーズでは、移行の流れに沿って次の内容を確認します。本記事の範囲は、Sync と Complete です。
+このシリーズでは移行の流れに沿って次の内容を確認します。本記事の範囲は、Sync と Complete です。
 
 | 対象 | 確認する内容 | 記事 |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ Iceberg テーブルには、テーブルの内部情報を参照できるメタ
 https://github.com/handy-dd18/s3tables-hive-iceberg-migration
 
 ## スクリプトと引数
-検証は、リポジトリの [`sync.py`](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L101-L104) に操作名を指定して実行します。引数は操作名の1つだけで、移行先の ARN や移行 ID は指定しません。バケット名や IAM ロールは Terraform の出力から、移行先テーブルの ARN はテーブル名から、スクリプトが取得します。
+検証はリポジトリの [`sync.py`](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L101-L104) に操作名を指定して実行します。引数は操作名の1つだけで、移行先の ARN や移行 ID は指定しません。バケット名や IAM ロールは Terraform の出力から、移行先テーブルの ARN はテーブル名から、スクリプトが取得します。
 
 ```bash
 python3 sync.py <操作>
@@ -216,7 +216,7 @@ table_arn = s3tables.get_table(
 | `ordered_at` | `timestamp` | TIMESTAMP（マイクロ秒、タイムゾーンなし） | `dt` の日の中の時刻 |
 | `dt`（パーティション列） | `string` | なし | パーティションの日付 |
 
-定義は、[列の型](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/datagen.py#L8-L14)、[値の生成](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/datagen.py#L17-L25)、[ファイルの生成](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L14-L21)、[Glue テーブル](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/terraform/glue.tf#L1-L51)を参照してください。
+定義は[列の型](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/datagen.py#L8-L14)、[値の生成](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/datagen.py#L17-L25)、[ファイルの生成](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L14-L21)、[Glue テーブル](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/terraform/glue.tf#L1-L51)を参照してください。
 
 ### テストデータの配置と Start
 
@@ -231,7 +231,7 @@ python3 sync.py start
 2. 3日分の60ファイルを移行元バケットに[アップロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L50-L56)する
 3. Athena で `MSCK REPAIR TABLE orders` を実行し、パーティションを登録する
 
-`start` は、移行元と移行先のテーブル名を `orders` にして、次の API を呼び出します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L35-L36)、[リクエストの内容](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172)）。
+`start` は移行元と移行先のテーブル名を `orders` にして、次の API を呼び出します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L35-L36)、[リクエストの内容](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172)）。
 
 :::details 実行される呼び出し（start_table_migration）
 ```python
@@ -296,7 +296,7 @@ python3 sync.py files
 SELECT file_path, record_count, file_size_in_bytes FROM "orders$files" ORDER BY file_path;
 ```
 
-件数と種類数は、完全に一致することを確認します。`amount` は `double` のため、合計の末尾の数桁は、同じテーブルでも実行するたびに変わりました。足す順序の違いによるものと考え、末尾の差は不一致としていません。この方法では、合計がほとんど変わらないような小さな値の違いは見つけられません。
+件数と種類数は完全に一致することを確認します。`amount` は `double` のため、合計の末尾の数桁は同じテーブルでも実行するたびに変わりました。足す順序の違いによるものと考え、末尾の差は不一致としていません。この方法では合計がほとんど変わらないような小さな値の違いは見つけられません。
 
 ## 検証の流れ
 `setup` と `start` の後、次の順で実行しました。同じ移行先テーブルに続けて操作しているので、各検証は前の検証の状態から始まります。
@@ -398,7 +398,7 @@ file_path | record_count | file_size_in_bytes
 ```
 
 ### オブジェクト移行レポート
-ヘッダー行はなく、列は左から、バケット、キー、バージョン ID、状態、HTTP ステータスコード、エラーコード、結果のメッセージです。行は、追加した1ファイルの分だけでした。
+ヘッダー行はなく、列は左からバケット、キー、バージョン ID、状態、HTTP ステータスコード、エラーコード、結果のメッセージです。行は、追加した1ファイルの分だけでした。
 
 ```text
 hive-mig-src-<アカウントID>,.../dt=2026-11-04/part-000.parquet,null,succeeded,200,,{"message":"The source object was migrated to the destination table."}
@@ -412,7 +412,7 @@ hive-mig-src-<アカウントID>,.../dt=2026-11-04/part-000.parquet,null,succeed
 "migrationStats": { "objectsMigrated": 61, "objectsFailedMigration": 0, "objectsPendingMigration": 0 }
 ```
 
-`objectsMigrated` は61で、移行元の全ファイル数と同じです。以降の成功した Sync でも、この値は移行元の全ファイル数と一致しました。ドキュメントはこの値を「コピーされて、クエリできるオブジェクトの数」と説明する一方で、Sync の統計値は追加や再移行をしたオブジェクトを数えるとも書いています。今回の結果からはこの値で今回の Sync がコピーした件数は分かりませんでした。
+`objectsMigrated` は61で、移行元の全ファイル数と同じです。以降の成功した Sync でもこの値は移行元の全ファイル数と一致しました。ドキュメントはこの値を「コピーされてクエリできるオブジェクトの数」と説明する一方で、Sync の統計値は追加や再移行をしたオブジェクトを数えるとも書いています。今回の結果からはこの値で今回の Sync がコピーした件数は分かりませんでした。
 
 ## 追加を繰り返した場合のレポート
 3本目の検証の準備では、別の環境で `orders_large` テーブルを移行しました（この確認に使ったコードは3本目の記事で公開します）。列構成は `orders` と同じです。移行元には、`dt=2026-11-01`〜`dt=2026-11-03` の各パーティションに2万行のファイル `part-000.parquet`〜`part-199.parquet` があり（計600ファイル、1,200万行）、移行先はパーティションごとに400万行の1ファイルになりました。
@@ -476,7 +476,7 @@ python3 sync.py delete
 python3 sync.py sync
 ```
 
-`delete` は、移行元の `dt=2026-11-01/part-000.parquet`（`order_id` が1〜500のファイル）を削除します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L49-L53)）。呼び出しは次のとおりです。
+`delete` は移行元の `dt=2026-11-01/part-000.parquet`（`order_id` が1〜500のファイル）を削除します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L49-L53)）。呼び出しは次のとおりです。
 
 :::details 実行される呼び出し（delete_object）
 ```python
@@ -499,7 +499,7 @@ migrationId: 240c1a32-ab4d-4a1b-9c91-e7e3917527ce
 ```
 
 ### 移行元と移行先の集計
-`dt=2026-11-01` が、移行元と移行先の両方で9,500件になりました。ほかの日も、件数と `order_id` の種類数が一致しています。
+`dt=2026-11-01` が移行元と移行先の両方で9,500件になりました。ほかの日も、件数と `order_id` の種類数が一致しています。
 
 :::details 移行元と移行先の集計結果
 ```text
@@ -549,10 +549,10 @@ file_path | record_count | file_size_in_bytes
 | 10,000件のファイル（Start で作成） | 件数とサイズは同じで、名前が変わった |
 | 500件のファイル（検証1で追加） | 変化なし |
 
-Sync の後の4ファイルの行数を合計すると30,000で、移行先を集計した件数と一致します。削除ファイルで行を無効にしていれば、データファイルの行数の合計は集計した件数より多くなります。このため削除は、データファイルの作り直しで反映されたと判断できます。
+Sync の後の4ファイルの行数を合計すると30,000で移行先を集計した件数と一致します。削除ファイルで行を無効にしていれば、データファイルの行数の合計は集計した件数より多くなります。このため削除はデータファイルの作り直しで反映されたと判断できます。
 
 ### オブジェクト移行レポート
-59行ありました。次は、3つのパーティションから1行ずつの抜粋です。削除していないパーティションのファイルも載っています。
+59行ありました。次は3つのパーティションから1行ずつの抜粋です。削除していないパーティションのファイルも載っています。
 
 ```text
 hive-mig-src-<アカウントID>,.../dt=2026-11-01/part-001.parquet,null,succeeded,200,,{"message":"The source object was migrated to the destination table."}
@@ -570,7 +570,7 @@ hive-mig-src-<アカウントID>,.../dt=2026-11-03/part-001.parquet,null,succeed
 | `dt=2026-11-04` | 0 |
 
 ## 結果から分かること
-削除したのは `dt=2026-11-01` の1ファイルですが、Start で作られた3つのデータファイルがすべて書き直されました。この結果は、Iceberg の仕様と移行ジョブの動きから説明できる部分と、できない部分に分かれます。
+削除したのは `dt=2026-11-01` の1ファイルですが、Start で作られた3つのデータファイルがすべて書き直されました。この結果はIceberg の仕様と移行ジョブの動きから説明できる部分と、できない部分に分かれます。
 
 | 結果 | 考えられる理由 |
 | --- | --- |
@@ -578,20 +578,20 @@ hive-mig-src-<アカウントID>,.../dt=2026-11-03/part-001.parquet,null,succeed
 | `dt=2026-11-01` の残り19ファイルがレポートに載った | 20ファイル分の行が移行先の1ファイルにまとめられていたので、作り直すには残り19ファイルの行が必要だったと考えられる |
 | `dt=2026-11-02` と `dt=2026-11-03` も書き直された | 分からない。移行先のファイルはパーティションごとに分かれていて、この2日分のファイルに削除した行はない |
 
-最後の点は、変わったオブジェクトとパーティションだけをコピーするというドキュメントの説明と、一致しないように見えます。ファイル数やデータ量が多いテーブルでも同じになるかは確認していません。また削除の Sync では `$snapshots` を取得していないので、コミットの種類は確認していません。
+最後の点は、変わったオブジェクトとパーティションだけをコピーするというドキュメントの説明と一致しないように見えます。ファイル数やデータ量が多いテーブルでも同じになるかは確認していません。また削除の Sync では `$snapshots` を取得していないので、コミットの種類は確認していません。
 
 <br>
 
 # 検証3 ファイルを上書きする
 ## 同じ内容で上書きする
-`dt=2026-11-02/part-000.parquet` を、同じ内容のまま同じキーにアップロードし直してから Sync します。
+`dt=2026-11-02/part-000.parquet` を同じ内容のまま同じキーにアップロードし直してから Sync します。
 
 ```bash
 python3 sync.py overwrite
 python3 sync.py sync
 ```
 
-`overwrite` は、`setup` で手元に作成した `dt=2026-11-02/part-000.parquet`（`order_id` が10001〜10500のファイル）を、同じキーにアップロードします（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L56-L59)）。呼び出しは次のとおりです。
+`overwrite` は、`setup` で手元に作成した `dt=2026-11-02/part-000.parquet`（`order_id` が10001〜10500のファイル）を同じキーにアップロードします（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/sync.py#L56-L59)）。呼び出しは次のとおりです。
 
 :::details 実行される呼び出し（upload_file）
 ```python
@@ -662,7 +662,7 @@ python3 sync.py list
 python3 sync.py sync
 ```
 
-`list` は、次の API を呼び出します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L219-L221)）。
+`list` は次の API を呼び出します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L219-L221)）。
 
 :::details 実行される呼び出し（list_table_migrations）
 ```python
@@ -672,14 +672,14 @@ s3tables.list_table_migrations(
 ```
 :::
 
-結果から、今回失敗した Sync と、その前の削除の Sync を抜き出すと次のとおりです。`migrationId` は、各 `sync` の1行目に表示された値です。
+結果から、今回失敗した Sync とその前の削除の Sync を抜き出すと次のとおりです。`migrationId` は各 `sync` の1行目に表示された値です。
 
 ```text
 {"migrationId": "cccd2a45-289a-4062-95ea-4960eec13c0a", "type": "sync", "state": "failed", "hasValidPlan": false}
 {"migrationId": "240c1a32-ab4d-4a1b-9c91-e7e3917527ce", "type": "sync", "state": "succeeded", "hasValidPlan": true}
 ```
 
-`hasValidPlan`（計画の段階で、実行できる移行の計画が作られたかを示す値）は、失敗した Sync が `false` でした。それより前の `orders` テーブルの移行は `true` です。
+`hasValidPlan`（計画の段階で、実行できる移行の計画が作られたかを示す値）は失敗した Sync が `false` でした。それより前の `orders` テーブルの移行は `true` です。
 
 再実行した Sync の表示は次のとおりで、同じ指摘で失敗しました。
 
@@ -690,7 +690,7 @@ migrationId: ee94c0a4-646d-46c8-a2e4-a780614fed8d
 ```
 
 ## 別のキーに作り直して復旧する
-レポートのメッセージは、新しく移行を始めるか、オブジェクトを削除して同じ内容の新しいオブジェクトを作ってから Sync するように案内しています。今回は後者を、別のキーに作り直す方法で試しました。
+レポートのメッセージは、新しく移行を始めるか、オブジェクトを削除して同じ内容の新しいオブジェクトを作ってから Sync するように案内しています。今回は後者を別のキーに作り直す方法で試しました。
 
 ```bash
 python3 sync.py rename
@@ -744,7 +744,7 @@ dt | cnt | ids | total
 :::
 
 ### 移行先のデータファイル
-復旧の Sync の後に、移行先の `orders$files` を確認した結果です。
+復旧の Sync の後に移行先の `orders$files` を確認した結果です。
 
 ```text
 file_path | record_count | file_size_in_bytes
@@ -758,7 +758,7 @@ file_path | record_count | file_size_in_bytes
 失敗した後の `orders$files` の一覧と比べると、末尾の数値が `1795964553433` と `1795964553437` の3ファイルがなくなり、末尾が `1795965509184` と `1795965509185` の3ファイルになりました。検証2で書き直された3ファイル（Start で作られたファイルを置き換えたもの）が、今回もすべて書き直されています。末尾が `1795965510835` の500件のファイルは、作り直した `part-000-v2.parquet` の分です。このファイルがあるので、`dt=2026-11-02` は9,500件と500件の2ファイルになりました。
 
 ### オブジェクト移行レポート
-59行で、作り直したファイルの行は次のとおりです。
+59行で作り直したファイルの行は次のとおりです。
 
 ```text
 hive-mig-src-<アカウントID>,.../dt=2026-11-02/part-000-v2.parquet,null,succeeded,200,,{"message":"The source object was migrated to the destination table."}
@@ -771,7 +771,7 @@ hive-mig-src-<アカウントID>,.../dt=2026-11-02/part-000-v2.parquet,null,succ
 
 # 検証4 Complete で切り替える
 ## 手順
-移行元と移行先の集計が一致していることを確認してから、Complete を実行します。その前後で、移行先に `INSERT` します。最後に Sync も実行します。
+移行元と移行先の集計が一致していることを確認してから、Complete を実行します。その前後で移行先に `INSERT` します。最後に Sync も実行します。
 
 ```sql
 INSERT INTO orders
@@ -808,14 +808,14 @@ FAILED: PERMISSION_DENIED: Access Denied (Service: S3, Status Code: 403, Request
 ```
 
 ### Complete の実行
-次のように表示され、完了しました。続けて表示されるテーブルの情報は省略します。
+次のように表示され完了しました。続けて表示されるテーブルの情報は省略します。
 
 ```text
 00:22:16 completed: orders
 ```
 
 ### Complete 後の `INSERT` と集計
-2回目の `INSERT` はエラーが表示されませんでした。直後の `compare` では、移行先の `dt=2026-11-04` だけが501件になっています。
+2回目の `INSERT` はエラーが表示されませんでした。直後の `compare` では移行先の `dt=2026-11-04` だけが501件になっています。
 
 :::details 移行元と移行先の集計結果
 ```text
@@ -847,7 +847,7 @@ BadRequestException: An error occurred (BadRequestException) when calling the Sy
 > このテーブルは Sync できません。移行で作成されたテーブルではないか、移行がすでに完了しているためです。
 
 ## 結果から分かること
-Complete の前後の結果は、どちらも移行ジョブの想定どおりの動きでした。[移行の仕組みのドキュメント](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-how-it-works.html)では、Complete の前の移行先について次のように説明されています。
+Complete の前後の結果はどちらも移行ジョブの想定どおりの動きでした。[移行の仕組みのドキュメント](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-how-it-works.html)では、Complete の前の移行先について次のように説明されています。
 
 > The table remains read-only until you complete the migration so that a later sync doesn't overwrite your changes.
 >
@@ -864,7 +864,7 @@ Complete 前の `INSERT` のエラーは権限不足のように見えますが�
 <br>
 
 # まとめ
-検証の結果を、ドキュメントの説明との関係で整理します。
+検証の結果をドキュメントの説明との関係で整理します。
 
 | 検証 | 結果 | ドキュメントの説明との関係 |
 | --- | --- | --- |
@@ -879,7 +879,7 @@ Complete 前の `INSERT` のエラーは権限不足のように見えますが�
 <br>
 
 # 運用上の考慮点
-今回の結果から、移行を運用する場合は次の点を考慮する必要があると考えます。根拠の欄の「ドキュメント」は、今回の検証では確認していない内容です。
+今回の結果から移行を運用する場合は次の点を考慮する必要があると考えます。根拠の欄の「ドキュメント」は、今回の検証では確認していない内容です。
 
 | 場面 | 考慮点 | 根拠 |
 | --- | --- | --- |
@@ -901,14 +901,14 @@ Complete 前の `INSERT` のエラーは権限不足のように見えますが�
 <br>
 
 # Appendix 移行前後のデータサイズ
-検証で記録した値から、移行元と移行先のデータサイズを比べます。どちらもデータファイルのサイズの合計で、次の方法で集計しました。
+検証で記録した値から移行元と移行先のデータサイズを比べます。どちらもデータファイルのサイズの合計で、次の方法で集計しました。
 
 | 対象 | 集計に使った値 |
 | --- | --- |
 | 移行元 | オブジェクト互換性レポートの `result_message` にある、ファイルごとの `size` |
 | 移行先 | メタデータテーブル `$files` の `file_size_in_bytes` |
 
-移行先の値は、その時点のテーブルを構成するデータファイルだけの合計です。Iceberg のメタデータファイルと、過去のスナップショットだけが参照するデータファイルは含みません。
+移行先の値はその時点のテーブルを構成するデータファイルだけの合計です。Iceberg のメタデータファイルと、過去のスナップショットだけが参照するデータファイルは含みません。
 
 ## 移行直後
 | テーブル | 移行元のファイル数とサイズ | 移行先のファイル数とサイズ | サイズの変化 |
