@@ -11,9 +11,9 @@ Amazon S3 Tables で、AWS Glue Data Catalog の Apache Hive テーブルを Apa
 
 https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migration-of-apache-hive-tables-to-apache-iceberg/
 
-この機能は、AWS Glue Data Catalog に登録した Parquet 形式の Hive 外部テーブルを、S3 Tables の Iceberg テーブルへ移したい場合に使えます。データのコピーや型の変換は S3 Tables の移行ジョブとして実行されるため、利用者が変換用の計算リソースを用意する必要はありません。移行元のテーブルは変更されず、移行ジョブの実行中も読み書きできます。
+この機能は、AWS Glue Data Catalog に登録した Parquet 形式の Hive 外部テーブルをS3 Tables の Iceberg テーブルへ移したい場合に使えます。データのコピーや型の変換は S3 Tables の移行ジョブとして実行されるため、利用者が変換用の計算リソースを用意する必要はありません。移行元のテーブルは変更されず、移行ジョブの実行中も読み書きできます。
 
-移行は、大まかに次の流れで実施します。
+移行は大まかに次の流れで実施します。
 
 1. Start で移行元を確認してから、移行先テーブルを作成してデータをコピーします。データをコピーする前に止めて、計画をレビューすることもできます。
 2. Sync で前回以降の変更分をコピーします（任意で、何回でも実行できます）。
@@ -21,14 +21,15 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 
 コンソールを使った基本的な移行の流れは、[DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)で紹介されています。
 
-長く運用している Hive テーブルには、途中で列が増えたファイルや、型の違うファイルが混ざっていることがあります。本記事では、このようなファイルが同じパーティションに混ざっている場合を対象に、Start の手順で次の2点を確認します。
+長く運用している Hive テーブルには、途中で列が増えたファイルや型の違うファイルが混ざっていることがあります。  
+本記事では、このようなファイルが同じパーティションに混ざっている場合を対象に、Start の手順で次の2点を確認します。
 
 移行ポリシーは、移行元のファイルと移行先のスキーマが合わない場合に、移行を失敗にするか、列を除いたり null を書き込んだりして移行するかを指定する設定です。
 
-- データをコピーする前の計画レビューで、不整合のあるファイルを見つけられるか
-- 移行ポリシー（`fail` / `drop` / `setNull`）によって、移行結果がどう変わるか
+- データをコピーする前の計画レビューで不整合のあるファイルを見つけられるか
+- 移行ポリシー（`fail` / `drop` / `setNull`）によって移行結果がどう変わるか
 
-本記事は、マネージド移行の検証を3つに分けたシリーズの1本目です。
+本記事はマネージド移行の検証を3つに分けたシリーズの1本目です。
 
 1. 不整合ファイルの計画レビューと移行ポリシー（本記事）
 2. Sync による差分の追従と切り替え
@@ -46,7 +47,7 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 
 計画レビューで指摘がなかった回の移行を承認すると、2つの不整合が検出されて失敗しました。移行ポリシーによる違いは次のとおりです。
 
-- `fail` では、不整合のある2ファイルだけでなく、正常な5ファイルも移行されませんでした
+- `fail` では不整合のある2ファイルだけでなく、正常な5ファイルも移行されませんでした
 - `drop` と `setNull` を指定すると、7ファイルすべてが移行されました
 - `drop` では定義にない列が除かれ、`setNull` では型が違うファイルの500件の値が null になりました。移行の状態は成功で、失敗は0件でした
 
@@ -56,11 +57,11 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 検証結果を読むために必要な、計画レビュー、移行ポリシー、移行レポートを説明します。
 
 ## 計画レビューとサンプルファイル
-Start は、移行元の確認と互換性レポートの出力を行う `planning`、データを変換してコミットする `migrating` の順に進みます。
+Start は移行元の確認と互換性レポートの出力を行う `planning`、データを変換してコミットする `migrating` の順に進みます。
 
-計画レビューは、データをコピーする前に移行を止めて、互換性レポートを確認する機能です。`reviewMigrationPlan` を `true` にすると、`planning` の後の `pendingReview` で止まります。内容を確認して、移行を続けるか取り消すかを選びます。
+計画レビューはデータをコピーする前に移行を止めて、互換性レポートを確認する機能です。`reviewMigrationPlan` を `true` にすると、`planning` の後の `pendingReview` で止まります。内容を確認して、移行を続けるか取り消すかを選びます。
 
-ドキュメントには、`planning` で型を確認する対象は、Glue のテーブル定義とサンプルのデータファイルだと書かれています。本記事では、型の確認に使われるデータファイルをサンプルファイル（サンプル）と呼びます。
+ドキュメントでは、`planning` で型を確認する対象はGlue のテーブル定義とサンプルのデータファイルだと書かれています。本記事では、型の確認に使われるデータファイルをサンプルファイル（サンプル）と呼びます。
 
 ## 計画レビューの結果の読み方
 `reviewMigrationPlan` を `true` にした場合、今回の検証では、結果が次の2通りになりました。
@@ -70,13 +71,13 @@ Start は、移行元の確認と互換性レポートの出力を行う `planni
 | `pendingReview` | 承認待ち。レポートを確認してから、承認するか取り消すかを選べる |
 | `failed` | `planning` で移行を妨げる指摘が見つかった。承認待ちにはならず、データはコピーされない |
 
-型の確認にはサンプルが使われるので、どのファイルがサンプルになったかで、見つかる不整合が変わる可能性があります。そのため本記事では、次の順で結果を確認します。
+型の確認にはサンプルが使われるので、どのファイルがサンプルになったかで見つかる不整合が変わる可能性があります。そのため本記事では次の順で結果を確認します。
 
 1. 状態：`pendingReview` と `failed` のどちらになったか
-2. サンプル：テーブル互換性レポートの `schemaInference.sample` の行にある、ファイルのキー
+2. サンプル：テーブル互換性レポートの `schemaInference.sample` の行にあるファイルのキー
 3. 指摘：同じレポートで、先頭の列（`finding_type`）が `invalid` の行があるか。ある場合は、どの列についてか
 
-本記事で「検知できた」とは、そのファイルの不整合が `invalid` の行としてレポートに出たことを指します。
+本記事で「検知できた」とはそのファイルの不整合が `invalid` の行としてレポートに出たことを指します。
 
 ## 移行ポリシーと移行先のスキーマ
 移行ポリシーには次の2つの設定があります。どちらもデフォルトは `fail` で、後から変更できません。Sync でも同じ設定が使われます。
@@ -86,14 +87,16 @@ Start は、移行元の確認と互換性レポートの出力を行う `planni
 | `unmatchedSourceFieldsPolicy` | 移行先のスキーマにない列 | 移行が失敗する | `drop` は列を除いて移行する |
 | `incompatibleValuesPolicy` | 移行先の型で保持できない値 | 移行が失敗する | `setNull` は null を書き込む |
 
-API の説明では、`setNull` の場合、あるファイルの列の型が移行先の型と非互換だと、そのファイルの列全体が null になります。この動作は検証3で確認します。
+API の説明では`setNull` の場合、あるファイルの列の型が移行先の型と非互換だとそのファイルの列全体が null になります。この動作は検証3で確認します。
 
-何が不整合になるかは、移行先のスキーマを基準に決まります。スキーマは、`StartTableMigration` API の `destinationTable.schema` で指定できます（指定方法は [API リファレンス](https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_StartTableMigration.html)を参照してください）。指定しない場合は移行元から推定され、すべての列が null を許可する設定になります。本記事の検証では、スキーマを指定していません。
+何が不整合になるかは、移行先のスキーマを基準に決まります。  
+スキーマは、`StartTableMigration` API の `destinationTable.schema` で指定できます（指定方法は [API リファレンス](https://docs.aws.amazon.com/AmazonS3/latest/API/API_s3Buckets_StartTableMigration.html)を参照してください）。  
+指定しない場合は移行元から推定され、すべての列が null を許可する設定になります。本記事の検証では、スキーマを指定していません。
 
-型の変換ルールでは、`bigint` を `int` にするような型を狭める変換は非互換（Incompatible）に分類されます。ファイルの型が Glue の列の型と異なる場合にも、同じルールが適用されます。
+型の変換ルールでは`bigint` を `int` にするような型を狭める変換は非互換（Incompatible）に分類されます。ファイルの型が Glue の列の型と異なる場合にも、同じルールが適用されます。
 
 ## 移行レポート
-移行の確認結果は、指定したバケットに次の3種類のレポートとして出力されます。
+移行の確認結果は指定したバケットに次の3種類のレポートとして出力されます。
 
 | レポート | 出力されるタイミング | 主な内容 |
 | --- | --- | --- |
@@ -111,10 +114,10 @@ API の説明では、`setNull` の場合、あるファイルの列の型が移
 
 | 対象 | 確認する内容 | 記事 |
 | --- | --- | --- |
-| Start | 不整合ファイルの計画レビューでの検知と、移行ポリシーごとの移行結果 | 1本目（本記事） |
-| Sync | ファイルの追加・削除・上書きの扱いと、失敗からの復旧 | 2本目 |
+| Start | 不整合ファイルの計画レビューでの検知と移行ポリシーごとの移行結果 | 1本目（本記事） |
+| Sync | ファイルの追加・削除・上書きの扱いと失敗からの復旧 | 2本目 |
 | Complete | 移行先への切り替え | 2本目 |
-| 移行の前後と Complete の後 | クエリ性能と、自動コンパクション | 3本目 |
+| 移行の前後と Complete の後 | クエリ性能と自動コンパクション | 3本目 |
 
 ## 検証環境
 検証コードは GitHub で公開しています。インフラは Terraform で作成し、移行の API は Python（boto3）から呼び出します。
@@ -131,14 +134,14 @@ https://github.com/handy-dd18/s3tables-hive-iceberg-migration
 | テーブルバケット / 名前空間 | `hive-mig-dest` / `analytics` |
 | 移行用 IAM ロール | `S3TablesMigrationRole` |
 
-環境の作成手順は、リポジトリの README を参照してください。Terraform は、2本目と3本目の記事で使うリソースもまとめて作成します。
+環境の作成手順はリポジトリの README を参照してください。Terraform は、2本目と3本目の記事で使うリソースもまとめて作成します。
 
 :::message
 Athena から移行先テーブルを参照するには、AWS 分析サービスとの統合（`s3tablescatalog` カタログ）が必要です。今回は Terraform でテーブルバケットを作成しただけでは有効にならず、移行先へのクエリが `CATALOG_NOT_FOUND` になりました。[ドキュメントの AWS CLI の手順](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-aws.html#integrate-cli)でカタログを作成しています。
 :::
 
 ## スクリプトと引数
-検証は、リポジトリの [`policy.py`](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L81-L92) に操作名を指定して実行します。操作は1つずつ実行する形にしています。
+検証はリポジトリの [`policy.py`](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L81-L92) に操作名を指定して実行します。操作は1つずつ実行する形にしています。
 
 ```bash
 python3 policy.py <操作> [引数]
@@ -168,12 +171,12 @@ migrationId: e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4
 23:28:43 pendingReview
 ```
 
-`review` と `relaxed` は、同じ [Start の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172) を使います。スクリプトは AWS CLI を実行せず、Python の boto3 から S3 Tables の API を呼び出します。実際に呼び出す内容は、各検証のコマンドの下に示します。
+`review` と `relaxed` は同じ [Start の処理](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L151-L172) を使います。スクリプトは AWS CLI を実行せず、Python の boto3 から S3 Tables の API を呼び出します。実際に呼び出す内容は、各検証のコマンドの下に示します。
 
-Start や承認の後は、[10秒ごとに状態を取得](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L190-L203)し、`succeeded`、`failed`、`cancelled` のいずれかになるまで待ちます。`review` は `pendingReview` でも止まります。その後、出力されたレポートを手元の `results/reports/<migrationId>/` に [ダウンロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L206-L216)します。
+Start や承認の後は[10秒ごとに状態を取得](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L190-L203)し、`succeeded`、`failed`、`cancelled` のいずれかになるまで待ちます。`review` は `pendingReview` でも止まります。その後、出力されたレポートを手元の `results/reports/<migrationId>/` に [ダウンロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L206-L216)します。
 
 ## テストデータ
-同じパーティション（`dt=2026-11-01`）に、500行の Parquet ファイルを7個置きます。Glue テーブルでは、`customer_id` を `int` で定義しています。
+同じパーティション（`dt=2026-11-01`）に500行の Parquet ファイルを7個置きます。Glue テーブルでは`customer_id` を `int` で定義しています。
 
 | ファイル | 内容 | order_id |
 | --- | --- | --- |
@@ -184,7 +187,7 @@ Start や承認の後は、[10秒ごとに状態を取得](https://github.com/ha
 ファイルは Snappy で圧縮し、`s3://hive-mig-src-<アカウントID>/hive/orders_dirty/dt=2026-11-01/` に置きます。
 
 ### 列構成
-正常なファイルと、Glue テーブルの列は次のとおりです。`dt` はパーティション列で、値は Parquet ファイルには含めず、パスで表します。
+正常なファイルとGlue テーブルの列は次のとおりです。`dt` はパーティション列で値は Parquet ファイルには含めずパスで表します。
 
 | 列 | Glue テーブルの型 | Parquet ファイルの型 | 値 |
 | --- | --- | --- | --- |
@@ -195,7 +198,7 @@ Start や承認の後は、[10秒ごとに状態を取得](https://github.com/ha
 | `ordered_at` | `timestamp` | TIMESTAMP（マイクロ秒、タイムゾーンなし） | `dt` の日の中の時刻 |
 | `dt`（パーティション列） | `string` | なし | `2026-11-01` |
 
-不整合のある2ファイルは、次の点だけが異なります。
+不整合のある2ファイルは次の点だけが異なります。
 
 | ファイル | 正常なファイルとの違い |
 | --- | --- |
@@ -210,12 +213,12 @@ Start や承認の後は、[10秒ごとに状態を取得](https://github.com/ha
 python3 policy.py setup
 ```
 
-このコマンドは、次の処理を順に実行します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L30-L35)）。
+このコマンドは次の処理を順に実行します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/policy.py#L30-L35)）。
 
 1. 7つのファイルを手元の `data/orders_dirty/` に作成する
 2. 移行元バケットにキーの並び順で [アップロード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/8b23a309b4a42cd49dbfb1b010858a9b170df60e/common.py#L50-L56)する（`extra_column.parquet` が最初、`type_mismatch.parquet` が最後）
 3. Athena で `MSCK REPAIR TABLE orders_dirty` を実行し、パーティションを登録する
-4. Athena で、移行元を次の SQL で集計する
+4. Athena で移行元を次の SQL で集計する
 
 ```sql
 SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
@@ -225,12 +228,12 @@ SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
 | --- | --- | --- |
 | 3500 | 3500 | 8.536022414000005E7 |
 
-`sum(amount)` は、この後の比較には使っていません。
+`sum(amount)` はこの後の比較には使っていません。
 
 型の違うファイルがあってもクエリは成功し、`customer_id` は3,500件すべて値がありました。
 
 ## 検証の流れ
-本記事では、次の3つを順に説明します。
+本記事では次の3つを順に説明します。
 
 | 検証 | 確認すること | 移行ポリシー | サンプルになったファイル |
 | --- | --- | --- | --- |
@@ -238,7 +241,7 @@ SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
 | 検証2 | 指摘がない状態から移行すると、どうなるか | `fail` | `part-004.parquet`（検証1の2回目の移行を承認） |
 | 検証3 | 移行結果がどう変わり、何が失われるか | `drop` と `setNull` | `type_mismatch.parquet` |
 
-実際には、掲載順とは異なる次の順で実行しました。
+実際には掲載順とは異なる次の順で実行しました。
 
 | 順 | 本記事の該当箇所 | 実行したコマンド |
 | --- | --- | --- |
@@ -249,12 +252,12 @@ SELECT count(*), count(customer_id), sum(amount) FROM orders_dirty;
 | 5 | 検証2 | `python3 policy.py approve <migrationId>`（4で表示された ID を指定） |
 | 6 | 検証1「列を追加したファイルがサンプルの場合」 | `python3 policy.py touch-extra` の後に `python3 policy.py review --table orders_dirty_fail_extra` |
 
-検証3を先に実行したのは、3でファイルを再アップロードすると、サンプルが変わる可能性があるためです。6は、1〜5の後に環境を削除し、同じコードとテストデータで作り直して、`setup` を実行してから行いました。
+検証3を先に実行したのは、3でファイルを再アップロードするとサンプルが変わる可能性があるためです。6は、1〜5の後に環境を削除し、同じコードとテストデータで作り直して、`setup` を実行してから行いました。
 
 <br>
 
 # 検証1 計画レビューで不整合を検知できるか
-データをコピーする前の計画レビューで、不整合のあるファイルを見つけられるかを確認します。型を確認する対象がサンプルなので、検証前は、サンプル以外のファイルにある型の違いは `pendingReview` の時点で分からない可能性があると考えていました。
+データをコピーする前の計画レビューで不整合のあるファイルを見つけられるかを確認します。型を確認する対象がサンプルなので、検証前はサンプル以外のファイルにある型の違いは `pendingReview` の時点で分からない可能性があると考えていました。
 
 移行ポリシーはデフォルトの `fail` のまま、`reviewMigrationPlan` を `true` にして移行を開始します。
 
@@ -306,7 +309,7 @@ boto3.client("s3tables", region_name="ap-northeast-1").start_table_migration(
 この値だけでは、どのファイルのどの列が問題なのかは分かりません。そこで、レポートを確認します。取得できたのはテーブル互換性レポートだけで、手元の `results/reports/<migrationId>/table-compatibility-report/v1/report.csv` に保存されます。
 
 ### レポート
-以降の抜粋は、読みやすいように CSV の引用符を省き、長い部分を `...` に置き換えています。アカウント ID は伏せています。
+以降の抜粋では読みやすいように CSV の引用符を省き、長い部分を `...` に置き換えています。アカウント ID は伏せています。
 
 ```text
 finding_type,finding_category,finding_subcategory,details
@@ -327,10 +330,10 @@ invalid,metadata,schemaTransformation.incompatible,{"findingDescription":"...","
 >
 > 日本語訳：サンプルファイルの型を移行先の型に変換すると、値が変わったり失われたりする可能性があり、`incompatibleValuesPolicy` は `fail` です。`incompatibleValuesPolicy` を `setNull` にするか、サンプルファイルの型のすべての値を保持できる型をリクエストのスキーマで定義するか、移行元のオブジェクトを書き直してください。
 
-このように、型の違うファイルがサンプルになった場合は、型の違いを検知できました。一方、`extra_column.parquet` の `audit` 列についての指摘はありませんでした。サンプルの `type_mismatch.parquet` には、`audit` 列がありません。
+このように型の違うファイルがサンプルになった場合は、型の違いを検知できました。一方、`extra_column.parquet` の `audit` 列についての指摘はありませんでした。サンプルの `type_mismatch.parquet` には、`audit` 列がありません。
 
 ## 正常なファイルがサンプルの場合
-1回目は、7ファイルのうち `type_mismatch.parquet` を最後にアップロードしていました。そこで、サンプルに使われるファイルを変えて確認するために、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004.parquet`）、別の移行先テーブル名でもう一度実行しました。
+1回目は7ファイルのうち `type_mismatch.parquet` を最後にアップロードしていました。そこで、サンプルに使われるファイルを変えて確認するために、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004.parquet`）、別の移行先テーブル名でもう一度実行しました。
 
 ```bash
 python3 policy.py touch-normal
@@ -369,7 +372,7 @@ informational,metadata,schemaTransformation.lossless,{"findingDescription":"..."
 抜粋していない列の行もすべて `lossless` で、`invalid` の行は1つもありませんでした。
 
 ### オブジェクト互換性レポート
-こちらは移行元のファイルごとの結果で、ヘッダー行はありません。列は左から、バケット、キー、バージョン ID、状態、指摘の3項目、ファイルの情報です。7行のうち、サンプルと不整合のある2ファイルの行を抜粋します。キーは、ファイル名の部分だけにしています。
+こちらは移行元のファイルごとの結果でヘッダー行はありません。列は左から、バケット、キー、バージョン ID、状態、指摘の3項目、ファイルの情報です。7行のうち、サンプルと不整合のある2ファイルの行を抜粋します。キーは、ファイル名の部分だけにしています。
 
 ```text
 hive-mig-src-<アカウントID>,.../part-004.parquet,null,planned,,,,{"size":14447,...}
@@ -406,7 +409,7 @@ python3 policy.py review --table orders_dirty_fail_extra
 承認待ち（`pendingReview`）にはならず、約50秒で `failed` になりました。`failureReason` は、型の違うファイルがサンプルの場合と同じです。
 
 ### レポート
-取得できたのは、今回もテーブル互換性レポートだけでした。
+取得できたのは今回もテーブル互換性レポートだけでした。
 
 ```text
 finding_type,finding_category,finding_subcategory,details
@@ -421,7 +424,7 @@ invalid,metadata,schemaValidation.sample,{"findingDescription":"...","fName":"au
 | 2つ目（`customer_id`） | サンプルでは INT32 なので、型の指摘はない |
 | 3つ目（`audit`） | `invalid`。サンプルにある `audit` 列は、Glue テーブルの定義にない |
 
-3つ目の行の `findingDescription` は、次の内容でした。
+3つ目の行の `findingDescription` は次の内容でした。
 
 > The destination schema has no column for this column of the sample file, and unmatchedSourceFieldsPolicy is fail. Set unmatchedSourceFieldsPolicy to drop, add the column to the AWS Glue table, or rewrite the source objects without it.
 >
@@ -430,7 +433,7 @@ invalid,metadata,schemaValidation.sample,{"findingDescription":"...","fName":"au
 列の追加は検知できましたが、サンプルではない `type_mismatch.parquet` の型の違いは検知されていません。また、移行先テーブルを参照すると `TABLE_NOT_FOUND` になりました。
 
 ## 結果から分かること
-型の違いと定義にない列は、どちらも、そのファイルがサンプルになった回では検知できました。サンプル以外だった回では検知できず、検証前に考えていたとおりでした。
+型の違いと定義にない列は、どちらもそのファイルがサンプルになった回では検知できました。サンプル以外だった回では検知できず、検証前に考えていたとおりでした。
 
 | 回 | サンプル | 型の違い | 定義にない列 | 結果の状態 |
 | --- | --- | --- | --- | --- |
@@ -438,15 +441,15 @@ invalid,metadata,schemaValidation.sample,{"findingDescription":"...","fName":"au
 | 2回目 | `part-004.parquet` | 指摘なし | 指摘なし | `pendingReview` |
 | 3回目 | `extra_column.parquet` | 指摘なし | 検知 | `failed` |
 
-3回とも、最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は3回だけで、サンプルの選び方が仕様として決まっているかは分かりません。3回目に選ばれた `extra_column.parquet` は、キーの並び順では7ファイルの先頭です。2回目の `part-004.parquet` も、並び順の最後ではありません。そのため、単純に並び順の最後を選んでいるわけではなさそうです。
+3回とも最後にアップロードしたファイルがサンプルに選ばれています。ただし、確認は3回だけでサンプルの選び方が仕様として決まっているかは分かりません。3回目に選ばれた `extra_column.parquet` は、キーの並び順では7ファイルの先頭です。2回目の `part-004.parquet` も並び順の最後ではありません。そのため、単純に並び順の最後を選んでいるわけではなさそうです。
 
 <br>
 
 # 検証2 fail ポリシーで移行する
-検証1の2回目は、指摘がない状態で `pendingReview` になりました。この移行を、`fail` ポリシーのまま実行した場合の結果を確認します。
+検証1の2回目は指摘がない状態で `pendingReview` になりました。この移行を、`fail` ポリシーのまま実行した場合の結果を確認します。
 
 ## 手順
-指摘のない状態で、移行を承認します。承認する移行は、`migrationId` で指定します。この ID は、検証1「正常なファイルがサンプルの場合」で `python3 policy.py review --table orders_dirty_fail_2` を実行したときに、1行目に表示されたものです。
+指摘のない状態で移行を承認します。承認する移行は`migrationId` で指定します。この ID は検証1「正常なファイルがサンプルの場合」で `python3 policy.py review --table orders_dirty_fail_2` を実行したときに、1行目に表示されたものです。
 
 ```text
 migrationId: e0dfc222-4dfb-4f55-ada4-cde50bfe8ca4    ← この値を approve に指定する
@@ -499,9 +502,9 @@ SELECT count(*), min(order_id), max(order_id) FROM orders_dirty_fail_2;
 ## 結果から分かること
 計画レビューで指摘がなくても、移行は失敗しました。不整合のある2ファイルは、移行の実行時に検知されています。
 
-ドキュメントには、失敗した移行でもコミット済みのデータは移行先に残るとあります。今回はコミットされたデータがなく、正常なファイルの分も移行されませんでした。何を単位とした「グループ」なのかは、レポートからは分かりませんでした。今回の7ファイルは同じパーティションにあるため、複数のパーティションがある場合の挙動は未確認です。
+ドキュメントには失敗した移行でもコミット済みのデータは移行先に残るとあります。今回はコミットされたデータがなく、正常なファイルの分も移行されませんでした。何を単位とした「グループ」なのかは、レポートからは分かりませんでした。今回の7ファイルは同じパーティションにあるため、複数のパーティションがある場合の挙動は未確認です。
 
-なお、この移行の `hasValidPlan`（計画の段階で、実行できる移行の計画が作られたかを示す値）は `true` でした。レポートのメッセージでは、失敗したファイルを直してから Sync を実行するように案内されています。本記事では、Sync での再開は試していません。
+なお、この移行の `hasValidPlan`（計画の段階で実行できる移行の計画が作られたかを示す値）は `true` でした。レポートのメッセージでは、失敗したファイルを直してから Sync を実行するように案内されています。本記事では、Sync での再開は試していません。
 
 <br>
 
@@ -509,13 +512,13 @@ SELECT count(*), min(order_id), max(order_id) FROM orders_dirty_fail_2;
 不整合があっても移行を続ける設定にすると、移行結果がどう変わるかを確認します。
 
 ## 手順
-検証1と同じ移行元を、ポリシーを変えて別のテーブルに移行します。実行したのは、検証1の1回目の直後（正常なファイルを再アップロードする前）で、サンプルは `type_mismatch.parquet` です。計画レビューでは止めていません。
+検証1と同じ移行元をポリシーを変えて別のテーブルに移行します。実行したのは検証1の1回目の直後（正常なファイルを再アップロードする前）で、サンプルは `type_mismatch.parquet` です。計画レビューでは止めていません。
 
 ```bash
 python3 policy.py relaxed
 ```
 
-このコマンドは、検証1の `review` と同じ `start_table_migration` を呼び出します。違うのは次の3点で、ほかの引数は同じです。
+このコマンドは検証1の `review` と同じ `start_table_migration` を呼び出します。違うのは次の3点でほかの引数は同じです。
 
 ```python
     destinationTable={..., "name": "orders_dirty_relaxed"},
@@ -572,28 +575,46 @@ GROUP BY 1 ORDER BY 1;
 <br>
 
 # まとめ
-3つの検証の結果を、ファイルごとにまとめます。
+3つの検証の結果をファイルごとにまとめます。
 
-| ファイル | 計画レビュー：そのファイルがサンプル | 計画レビュー：サンプル以外 | fail / fail の結果 | drop / setNull の結果 |
-| --- | --- | --- | --- | --- |
-| 正常（5個） | 指摘なし | 指摘なし | `skipped` | すべて移行 |
-| `extra_column.parquet` | 検知 | 指摘なし | 失敗 | `audit` 列を除いて移行 |
-| `type_mismatch.parquet` | 検知 | 指摘なし | 失敗 | `customer_id` を null にして移行 |
+## 計画レビューの結果（検証1）
 
-fail / fail の結果は、正常なファイルがサンプルになった計画レビューを承認したものです。drop / setNull の移行では、`type_mismatch.parquet` がサンプルでした。
+| ファイル | そのファイルがサンプルの場合 | サンプル以外の場合 |
+| --- | --- | --- |
+| 正常（5個） | 指摘なし | 指摘なし |
+| `extra_column.parquet` | 検知 | 指摘なし |
+| `type_mismatch.parquet` | 検知 | 指摘なし |
 
-この結果から、移行する場合は次の点に注意が必要だと考えます。
+## 移行の結果（検証2と検証3）
+検証2と検証3では、2つの移行ポリシーを次のように指定しました。
 
-- 計画レビューを通過しても、移行できるとは限りません。今回は、指摘がない状態で承認した移行が失敗しました。全ファイルのスキーマは、別の方法で確認する必要があります（本記事では、その方法は検証していません）。
-- 移行元のクエリが成功しても、移行できるとは限りません。Athena で読めたファイルが、移行では非互換と判定されました。
-- `setNull` を使う場合は、オブジェクト移行レポートと列ごとの値の確認が必要です。移行元と移行先で、件数に加えて、列ごとの null でない件数や集計値を比べます。
+| 移行ポリシー | 検証2（デフォルト） | 検証3 |
+| --- | --- | --- |
+| `unmatchedSourceFieldsPolicy`（移行先にない列の扱い） | `fail` | `drop` |
+| `incompatibleValuesPolicy`（移行先の型で保持できない値の扱い） | `fail` | `setNull` |
+
+ファイルごとの移行結果は次のとおりです。
+
+| ファイル | 検証2：どちらも `fail` | 検証3：`drop` と `setNull` |
+| --- | --- | --- |
+| 正常（5個） | 移行されなかった（`skipped`） | すべて移行された |
+| `extra_column.parquet` | 失敗し、移行されなかった | `audit` 列を除いて移行された |
+| `type_mismatch.parquet` | 失敗し、移行されなかった | `customer_id` を null にして移行された |
+
+検証2は、正常なファイルがサンプルになり指摘がなかった移行を承認した結果です。検証3では `type_mismatch.parquet` がサンプルでした。
+
+この結果から移行する場合は次の点に注意が必要だと考えます。
+
+- 計画レビューを通過しても移行できるとは限りません。今回は指摘がない状態で承認した移行が失敗しました。全ファイルのスキーマは別の方法で確認する必要があります
+- 移行元のクエリが成功しても移行できるとは限りません。Athena で読めたファイルが移行では非互換と判定されました。
+- `setNull` を使う場合はオブジェクト移行レポートと列ごとの値の確認が必要です。移行元と移行先で件数に加えて、列ごとの null でない件数や集計値を比べます。
 
 いずれも、500行のファイル7個を1つのパーティションに置いた構成で確認した結果です。移行元の読み取りは Athena だけを確認しました。範囲外の値、ほかの型の組み合わせ、複数パーティションは確認していません。
 
 <br>
 
 # おわりに
-本記事では、マネージド移行の Start を対象に、不整合ファイルの計画レビューと移行ポリシーを確認しました。次の記事では、Sync でファイルの追加・削除・上書きがどう扱われるかと、Complete による切り替えを確認します。
+本記事では、マネージド移行の Start を対象に不整合ファイルの計画レビューと移行ポリシーを確認しました。次の記事では、Sync でファイルの追加・削除・上書きがどう扱われるかと、Complete による切り替えを確認します。
 
 <br>
 
