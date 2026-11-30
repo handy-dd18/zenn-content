@@ -10,6 +10,7 @@ published: false
 - スクリーンショットを入れる場合は /images/s3tables-hive-migration-policy/ に置く
 - シリーズの他の記事のURLは公開後に差し込む
 - 後片付け（cleanup.sh）は動作確認後に記述を見直す
+- 定義にない列を追加したファイルがサンプルの場合を検証し、結論・まとめの表・おわりにの「未検証」を更新する
 -->
 
 # はじめに
@@ -41,13 +42,18 @@ https://aws.amazon.com/jp/blogs/news/amazon-s3-tables-now-offer-managed-migratio
 <br>
 
 # 結論
-不整合のあるファイルは、事前レビューで見つけられるとは限りません。500行の Parquet ファイル7個を1つのパーティションに置いた構成で、次のことを確認しました。
+今回の事前レビューで検知できた不整合は、サンプルに選ばれたファイルの型の違いだけでした。正常な5ファイルに不整合のある2ファイルを加え（各500行、1パーティション）、事前レビューを2回実行した結果は次のとおりです。
 
-- 事前レビューの指摘が1件もない状態で承認した移行が、失敗しました
-- 正常なファイルを同じ内容で再アップロードしてから事前レビューをやり直すと、サンプルに選ばれたファイルと、レビューの結果の両方が変わりました
-- `fail` ポリシーでは、問題のある2ファイルだけでなく、正常な5ファイルも移行されませんでした
-- `drop` では、移行先のスキーマにない列を除いて移行されました
-- `setNull` では、移行元の Athena で読めていた500件の値が null になりました。移行の状態は成功で、失敗は0件でした
+| 不整合 | そのファイルがサンプルの場合 | サンプル以外の場合 |
+| --- | --- | --- |
+| 型の違い（`int` の列を INT64 で保持） | 検知できた | 検知できなかった |
+| 定義にない列の追加 | 未検証 | 検知できなかった |
+
+事前レビューで指摘がなかった回の移行を承認すると、2つの不整合が検出されて失敗しました。移行ポリシーによる違いは次のとおりです。
+
+- `fail` では、不整合のある2ファイルだけでなく、正常な5ファイルも移行されませんでした
+- `drop` と `setNull` を指定すると、7ファイルすべてが移行されました
+- `drop` では定義にない列が除かれ、`setNull` では型が違うファイルの500件の値が null になりました。移行の状態は成功で、失敗は0件でした
 
 <br>
 
@@ -138,14 +144,14 @@ python3 policy.py review
 }
 ```
 
-出力されたレポートを確認できたのは、テーブル互換性レポートだけでした。`schemaInference.sample` の行から、サンプルに使われたのは `type_mismatch.parquet` だと分かります。`customer_id` には、次の指摘が出ていました。
+取得できたレポートは、テーブル互換性レポートだけでした。`schemaInference.sample` の行から、サンプルに使われたのは `type_mismatch.parquet` だと分かります。`customer_id` には、次の指摘が出ていました。
 
 > Converting the sample file's type to the destination type can change or lose values, and incompatibleValuesPolicy is fail. Set incompatibleValuesPolicy to setNull, define a type in the request schema that keeps every value of the sample file's type, or rewrite the source objects.
 
 `failureReason` の `sourceNotSupported` よりも具体的な原因が、このレポートに示されていました。一方、`extra_column` の `audit` 列についての指摘はありませんでした。サンプルの `type_mismatch` には、`audit` 列がありません。
 
 ## 正常なファイルがサンプルになった2回目
-1回目は、7ファイルのうち `type_mismatch` を最後にアップロードしていました。そこで、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004`）、別の移行先テーブル名でもう一度実行しました。
+1回目は、7ファイルのうち `type_mismatch` を最後にアップロードしていました。そこで、サンプルに使われるファイルを変えて確認するために、ファイルの内容は変えずに正常な5ファイルを同じキーへ再アップロードし（最後は `part-004`）、別の移行先テーブル名でもう一度実行しました。
 
 ```bash
 python3 policy.py touch-normal
@@ -157,7 +163,7 @@ python3 policy.py review --table orders_dirty_fail_2
 | 確認した項目 | 結果 |
 | --- | --- |
 | テーブル互換性レポート | すべての列が `lossless`。`customer_id` のサンプルの型は INT32 |
-| サンプルの検証 | `Schema validation passed.` |
+| テーブル互換性レポートの `schemaValidation.sample` | `Schema validation passed.` |
 | オブジェクト互換性レポート | 7件すべて `planned` で、指摘なし |
 | `invalidFindings`（移行を妨げる指摘の件数） | なし |
 | 移行先テーブル | 作成済みで0件 |
@@ -173,7 +179,7 @@ python3 policy.py review --table orders_dirty_fail_2
 python3 policy.py approve <migrationId>
 ```
 
-`queued`、`migrating` と進み、承認から約1分で `failed` になりました。`failureReason` のコードは `objectMigrationReport` です。移行できたファイルは0件、失敗は7件で、移行先も0件でした。
+`queued`、`migrating` と進み、承認から約1分で `failed` になりました。`failureReason` のコードは `objectMigrationReport` です。移行できたファイルは0件、失敗は7件で、移行先も0件でした。失敗の7件には、`error_code` が `skipped` の5件も含まれます。
 
 object migration report の内容は次のとおりです。
 
@@ -243,13 +249,13 @@ python3 policy.py relaxed
 
 # 検証結果のまとめ
 
-| ファイル | 指摘の有無（正常ファイルがサンプルの回） | fail / fail の結果 | drop / setNull の結果 |
-| --- | --- | --- | --- |
-| 正常（5個） | 指摘なし | `skipped` | すべて移行 |
-| `extra_column` | 指摘なし | 失敗 | `audit` 列を除いて移行 |
-| `type_mismatch` | 指摘なし | 失敗 | `customer_id` を null にして移行 |
+| ファイル | 事前レビュー：そのファイルがサンプル | 事前レビュー：サンプル以外 | fail / fail の結果 | drop / setNull の結果 |
+| --- | --- | --- | --- | --- |
+| 正常（5個） | 指摘なし | 指摘なし | `skipped` | すべて移行 |
+| `extra_column` | 未検証 | 指摘なし | 失敗 | `audit` 列を除いて移行 |
+| `type_mismatch` | 検知 | 指摘なし | 失敗 | `customer_id` を null にして移行 |
 
-`type_mismatch` がサンプルになった回の事前レビューでは、`customer_id` に指摘が出ました。drop / setNull の結果も、`type_mismatch` がサンプルの回のものです。
+fail / fail の結果は、正常なファイルがサンプルになった事前レビューを承認したものです。drop / setNull の移行では、`type_mismatch` がサンプルでした。
 
 この結果から、移行する場合は次の点に注意が必要だと考えます。
 
@@ -262,7 +268,7 @@ python3 policy.py relaxed
 <br>
 
 # おわりに
-事前レビューは、テーブル定義やサンプルの問題をコピー前に見つける機能としては使えます。ただし、すべてのファイルを検査するものとしては扱えないことが分かりました。次の記事では、Sync でファイルの追加・削除・上書きがどう扱われるかを確認します。
+今回の事前レビューでは、型の違うファイルがサンプルになった回に、その不整合を検知できました。サンプル以外の不整合は検知できなかったため、指摘がなくても、移行元に不整合が残っている可能性があります。定義にない列を追加したファイルがサンプルになる場合は、確認していません。次の記事では、Sync でファイルの追加・削除・上書きがどう扱われるかを確認します。
 
 <br>
 
