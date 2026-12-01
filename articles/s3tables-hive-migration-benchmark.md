@@ -8,14 +8,16 @@ published: false
 # はじめに
 本記事は Amazon S3 Tables で AWS Glue Data Catalog の Apache Hive テーブルを Apache Iceberg テーブルへ移行する機能（マネージド移行）の検証です。機能の概要は[1本目の記事](https://zenn.dev/ariseanalytics/articles/s3tables-hive-migration-policy)で紹介しています。
 
-移行ではデータのコピーと同時に、小さいファイルの統合（コンパクション）と再圧縮が行われます。小さいファイルが多い Hive テーブルでは、移行するとクエリが速くなることを期待するかもしれません。本記事では Amazon Athena のクエリを使って次の2点を確認します。
+移行ではデータのコピーと同時に小さいファイルの統合（コンパクション）と再圧縮が行われます。小さいファイルが多い Hive テーブルでは、移行するとクエリが速くなることを期待するかもしれません。  
+本記事では Amazon Athena のクエリを使って次の2点を確認します。
 
-- 移行の前後で、クエリの実行時間とスキャン量がどう変わるか
+- 移行の前後でクエリの実行時間とスキャン量がどう変わるか
 - 移行の後に増えた小さいファイルをコンパクションすると、クエリの実行時間とスキャン量がどう変わるか
 
-2点目を確認するまでの過程で、自動コンパクションの結果と手動で実行する方法も記録しています。
+2点目を確認するまでの過程で自動コンパクションの結果と手動で実行する方法も記録しています。
 
-移行直後のファイル数の変化は [DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)でも確認されています。同記事の著者は Complete の直後にメンテナンスジョブの状態を確認していて、その時点で自動コンパクションは未実行でした。検証の時間内には実行を確認できていないと述べています。本記事では Complete の約24時間後まで確認します。
+移行直後のファイル数の変化は [DevelopersIO の記事](https://dev.classmethod.jp/articles/20261105-amazon-s3-tables-migration-hive-to-iceberg/)でも確認されています。同記事の著者は Complete の直後にメンテナンスジョブの状態を確認していて、その時点で自動コンパクションは未実行でした。検証の時間内には実行を確認できていないと述べています。  
+本記事では Complete の約24時間後まで確認します。
 
 本記事はマネージド移行の検証を3つに分けたシリーズの3本目です。
 
@@ -46,13 +48,15 @@ published: false
 移行の後に小さい10ファイルを追加しました。自動コンパクションは Complete の約24時間後までこの10ファイルをまとめなかったので、Spark で手動コンパクションして前後を比べました。
 
 ## 結果を読むときの前提
-今回のデータは、列が6つで1,200万行の1種類だけです。コンパクションの対象は約206 KB で、テーブル全体の約0.2%でした。移行やコンパクションの効果が出る条件がそろっていなかった可能性があります。この結果は「移行やコンパクションをしてもクエリは速くならない」ことを示すものではありません。また、Athena や S3 の内部のキャッシュのように、制御も確認もできていない要因があります（[計測で考慮したことと考慮できていないこと](#計測で考慮したことと考慮できていないこと)）。
+今回のデータは列が6つで1,200万行の1種類だけです。コンパクションの対象は約206 KB で、テーブル全体の約0.2%でした。移行やコンパクションの効果が出る条件がそろっていなかった可能性があります。この結果は「移行やコンパクションをしてもクエリは速くならない」ことを示すものではありません。また、Athena や S3 の内部のキャッシュのように、制御も確認もできていない要因があります（[計測で考慮したことと考慮できていないこと](#計測で考慮したことと考慮できていないこと)）。
+
+手順の詳細や補足の情報は折りたたんでいます。
 
 <br>
 
 # 前提知識
 ## コンパクション
-コンパクションは、テーブルの内容を変えずに小さいデータファイルをまとめて大きいファイルに書き直す処理です。小さいファイルが多いと、クエリのたびに多くのファイルを開くことになります。
+コンパクションはテーブルの内容を変えずに小さいデータファイルをまとめて大きいファイルに書き直す処理です。小さいファイルが多いとクエリのたびに多くのファイルを開くことになります。
 
 [S3 Tables のメンテナンス](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-maintenance.html)ではコンパクションはテーブルごとに設定し、デフォルトで有効です。移行で作られたテーブルの今回の設定は、目標ファイルサイズが512 MB、戦略が binpack（小さいファイルを詰め直す方式）でした。[移行の設定のドキュメント](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-migrate-setting-up.html)にある既定値と同じです。実行のタイミングについて、[メンテナンスの考慮事項](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-considerations.html)には次の説明があります。
 
@@ -104,6 +108,9 @@ https://github.com/handy-dd18/s3tables-hive-iceberg-migration
 環境は2回作りました。1回目は移行の前後の比較（検証1）に使い、2回目はコンパクションの前後の比較（検証2）に使いました。コードとテストデータは同じで、移行元と移行直後の移行先のサイズは2回とも1バイト単位で一致しました。
 
 ## スクリプトと引数
+移行の操作と計測には Python スクリプトの `benchmark.py` を使います。操作の一覧は必要に応じて参照してください。
+
+:::details 操作と引数の一覧
 計測と操作には [`benchmark.py`](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/benchmark.py#L110-L129) を使います。
 
 ```bash
@@ -124,9 +131,10 @@ python3 benchmark.py <操作> [引数]
 | `snapshots` | 移行先の `$snapshots` を表示する | なし |
 
 `<ラベル>` は計測結果を区別するための任意の名前です。本記事の `t3_before_compaction` のように指定し、結果は `results/bench.csv` にラベル付きで追記されます。`--source hive` は移行元、`--source dest` は移行先を指します。
+:::
 
 ## テストデータ
-移行元の `orders_large` テーブルは `dt` でパーティションを分けます。3日分のパーティションに、2万行の Parquet ファイルを200個ずつ置きます（計600ファイル、1,200万行、302,533,950バイト）。ファイルは Snappy で圧縮します。
+移行元の `orders_large` テーブルは `dt` でパーティションを分けます。3日分のパーティションに2万行の Parquet ファイルを200個ずつ置きます（計600ファイル、1,200万行、302,533,950バイト）。ファイルは Snappy で圧縮します。
 
 | パーティション | ファイル名 | 1ファイルの行数 | `order_id` |
 | --- | --- | --- | --- |
@@ -136,6 +144,9 @@ python3 benchmark.py <操作> [引数]
 | `dt=2026-11-04`（検証2で追加） | `part-000.parquet`〜`part-009.parquet` | 1,000 | 100,000,001〜100,010,000 |
 
 ### 列構成
+列は `order_id`、`customer_id`、`amount`、`status`、`ordered_at` の5つと、パーティション列の `dt` です。
+
+:::details 列の型と値、データを作成するコマンド
 列はすべてのファイルで同じです。`dt` はパーティション列で、値は Parquet ファイルには含めずパスで表します。
 
 | 列 | Glue テーブルの型 | Parquet ファイルの型 | 値 |
@@ -152,6 +163,7 @@ python3 benchmark.py <操作> [引数]
 ```bash
 python3 benchmark.py setup
 ```
+:::
 
 ## 計測するクエリ
 性質の違う4つの[クエリ](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/benchmark.py#L11-L16)を使います。`<テーブル>` は `orders_large` です。
@@ -172,6 +184,9 @@ Q4（1件の検索）の `6000000` は、`dt=2026-11-03` までの `order_id` �
 ## 計測で考慮したことと考慮できていないこと
 クエリの実行時間はテーブル以外の要因でも変わります。今回は次のように扱いました。
 
+結果の再利用は使われておらず、1回目の実行だけが遅くなる傾向も見られませんでした。一方で、実行の順序の入れ替え、内部のキャッシュ、並列数などは考慮できていません。
+
+:::details 要因ごとの扱い
 | 要因 | 今回の扱い |
 | --- | --- |
 | クエリ結果の再利用 | 指定していない。全340回の記録で、結果が再利用されていないことを確認した |
@@ -182,8 +197,10 @@ Q4（1件の検索）の `6000000` は、`dt=2026-11-03` までの `order_id` �
 | Athena のエンジンのバージョン、Parquet の行グループの数、読み込みの並列数 | 記録や確認をしていない |
 
 28組はラベル7種類と4つのクエリの組み合わせです。ここでのウォームアップの確認は傾向を見たもので、内部のキャッシュの影響がないことを示すものではありません。
+:::
 
 ## 検証の流れ
+:::details 実行したコマンドと時期の一覧
 次の順で実行しました。1回目の環境では順1と2を続けて実行しました。2回目の環境で Complete した後の時期は、Complete からの経過で示します。
 
 | 順 | 本記事の該当箇所 | 実行したコマンド（`python3 benchmark.py` は省略） | 時期 |
@@ -196,6 +213,7 @@ Q4（1件の検索）の `6000000` は、`dt=2026-11-03` までの `order_id` �
 | 6 | 検証2 | `maintenance`、`files`、`snapshots` | Complete の約8分後、約9時間後、約24時間後 |
 | 7 | 検証2 | Athena の `OPTIMIZE`、`compact.py` | Complete の約24時間後 |
 | 8 | 検証2 | `files`、`snapshots`、`bench t5_manual_compaction --source dest --runs 15` | 手動コンパクションの直後 |
+:::
 
 <br>
 
@@ -210,9 +228,11 @@ python3 benchmark.py bench t2_migrated --source dest
 python3 benchmark.py bench-pair
 ```
 
+:::details 各コマンドが実行する処理
 `start` は移行元と移行先のテーブル名を `orders_large` にして `StartTableMigration` API を呼び出します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/benchmark.py#L39-L40)）。呼び出しの内容は[2本目の記事](https://zenn.dev/ariseanalytics/articles/s3tables-hive-migration-sync)の `start` と同じで、テーブル名だけが違います。移行ポリシーと移行先のスキーマは指定していません。
 
 `bench-pair` は同じクエリを移行元、移行先の順に続けて実行し、これを15回繰り返します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/benchmark.py#L55-L58)）。時間帯による変動の影響を小さくするためです。`bench` と `bench-pair` の1回分は、Athena の `StartQueryExecution` を呼び出して完了を待ち、`GetQueryExecution` の統計値を記録する処理です（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/common.py#L112-L135)）。
+:::
 
 ## 結果
 ### ファイル数とサイズ
@@ -255,6 +275,7 @@ partition | record_count | file_count | total_size
 1日分の集計（Q3）と1件の検索（Q4）は、多くの回で移行先の方が長くなりました。件数（Q1）は多くの回で移行先が短くなりました。全体の合計（Q2）は長い回と短い回が混ざっていて、傾向があるとは言いにくい結果です。各15回の1回目を除いて比べても、この向きは変わりませんでした。交互に計測する前の5回ずつの計測（`t1_hive` と `t2_migrated`）でも、中央値は件数だけ移行先が短く、ほかの3つは長くなりました。
 
 ### 時間の内訳
+:::details 計画の時間と実行時間の内訳
 `bench-stats` で、Athena が記録した計画の時間と実行時間の中央値を確認します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/common.py#L138-L156)）。単位はミリ秒で、それぞれ移行元から移行先への変化です。
 
 | クエリ | 計画の時間 | 実行時間 |
@@ -263,6 +284,7 @@ partition | record_count | file_count | total_size
 | Q2（全体の合計） | 326 から 216 | 1,190 から 1,594 |
 | Q3（1日分の集計） | 143 から 178 | 764 から 1,125 |
 | Q4（1件の検索） | 346 から 154 | 892 から 1,069 |
+:::
 
 1日分の集計（Q3）と1件の検索（Q4）で実行時間が長くなった分は、計画の時間の差では説明できません。1件の検索は移行先の方が計画の時間が短いのに、実行時間は長くなりました。
 
@@ -311,6 +333,7 @@ python3 benchmark.py files
 python3 benchmark.py complete
 ```
 
+:::details small-sync と complete が実行する処理
 `small-sync` は次の処理を `part-000.parquet` から `part-009.parquet` まで繰り返します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/benchmark.py#L70-L86)）。
 
 1. ファイルを `hive/orders_large/dt=2026-11-04/` にアップロードする
@@ -318,6 +341,7 @@ python3 benchmark.py complete
 3. `SyncTableMigration` API を呼び出して成功するまで待つ
 
 `complete` は移行先テーブルの ARN を指定して `CompleteTableMigration` API を呼び出します（[コード](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/benchmark.py#L89-L90)）。
+:::
 
 Sync はすべて成功しました。1回あたり約2分半〜4分で、10回で約33分でした。
 
@@ -353,7 +377,10 @@ Complete からの経過時間ごとの結果は次のとおりです。まと�
 ![S3 コンソールのコンパクションの状態。ジョブステータスは成功](/images/s3tables-hive-migration-benchmark/s3-table-compaction-status.png)
 *S3 コンソールの表示。手動コンパクションの後に撮影したため、画面の最終実行日時は表の後にもう一度実行されたときのものです*
 
-まとめられなかった理由は分かりませんでした。ほかの検証では次の結果が公開されています。どちらも公式の仕様ではありません。
+まとめられなかった理由は分かりませんでした。実行条件の公式な説明は見つからず、公開されている検証の内容もそれぞれ違います。
+
+:::details 公開されているほかの検証と、理由として考えたこと
+ほかの検証では次の結果が公開されています。どちらも公式の仕様ではありません。
 
 | 情報源 | 公開されている内容 |
 | --- | --- |
@@ -361,6 +388,7 @@ Complete からの経過時間ごとの結果は次のとおりです。まと�
 | [サーバーワークス（2026年3月）](https://blog.serverworks.co.jp/2026/03/30/110305) | 1つのパーティションが596ファイル（約118 MB）まで増えた後、2〜3時間後に実行された |
 
 今回の10ファイルは合計206,029バイトで、目標の512 MB に比べてごく小さい量です。これが関係している可能性はありますが検証していません。今回の結果は1つのテーブルで約24時間確認したもので、時間をさらに置いた場合や、ファイル数やサイズが違う場合は確認していません。
+:::
 
 ## 手動でコンパクションする
 ### Athena の OPTIMIZE
@@ -378,7 +406,10 @@ OPTIMIZE orders_large REWRITE DATA USING BIN_PACK WHERE dt = '2026-11-04';
 >
 > 日本語訳：この種類のクエリは、このカタログではサポートされていません。
 
-これはドキュメントどおりの結果です。[Athena のドキュメント](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html)の制約の節は、次の文で例外を挙げています。
+これはドキュメントどおりの結果です。Athena のドキュメントでは、S3 Tables で `OPTIMIZE` と `VACUUM` は使えないとされています。
+
+:::details Athena のドキュメントの記載
+[Athena のドキュメント](https://docs.aws.amazon.com/athena/latest/ug/gdc-register-s3-table-bucket-cat.html)の制約の節は、次の文で例外を挙げています。
 
 > All DDL operations supported for Iceberg tables are supported for S3 Tables with the following exceptions:
 >
@@ -391,10 +422,12 @@ OPTIMIZE orders_large REWRITE DATA USING BIN_PACK WHERE dt = '2026-11-04';
 > 日本語訳：`OPTIMIZE` と `VACUUM`。コンパクションとスナップショットの管理は S3 で行えます。
 
 画像は手動コンパクションの後に撮影したものですが、手動コンパクションの前に実行した場合も同じエラーでした。
+:::
 
 ### Spark の rewrite_data_files
 次に Iceberg の `rewrite_data_files` を Spark で実行します。Spark は手元の PC で動かしたので、追加の AWS リソースは作っていません。接続には [S3 Tables Catalog for Apache Iceberg](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source-spark.html) を使います。
 
+:::details 使ったバージョンと依存パッケージ
 使ったバージョンは Java 17、PySpark 3.5.10 で、依存パッケージは次の3つです（[指定](https://github.com/handy-dd18/s3tables-hive-iceberg-migration/blob/2106c951d742dcf65e144b91f3db5f8f1e43ec49/compact.py#L13-L17)）。
 
 | パッケージ | 役割 |
@@ -402,11 +435,15 @@ OPTIMIZE orders_large REWRITE DATA USING BIN_PACK WHERE dt = '2026-11-04';
 | `iceberg-spark-runtime-3.5_2.12:1.10.1` | Spark で Iceberg を扱う |
 | `s3-tables-catalog-for-iceberg-runtime:0.1.8` | S3 Tables のテーブルをカタログとして参照する |
 | `iceberg-aws-bundle:1.10.1` | データファイルの読み書きに使う AWS SDK |
+:::
 
 :::message
 最初は `iceberg-aws-bundle` を指定せずに実行し、`NoClassDefFoundError: software/amazon/awssdk/services/s3/model/S3Exception` で失敗しました。カタログのパッケージは内部に持つ SDK を使うため、データファイルの読み書きに使う S3 の SDK は別に指定する必要がありました。
 :::
 
+手元の PC で `compact.py` を実行し、`dt=2026-11-04` を対象に `rewrite_data_files` を呼び出します。
+
+:::details 実行コマンドと SQL
 次のコマンドで実行します。仮想環境の作り方は README に記載しています。`aws login` の認証情報は、実行する間だけ環境変数に書き出します。
 
 ```bash
@@ -422,6 +459,7 @@ CALL s3t.system.rewrite_data_files(
     where => "dt = '2026-11-04'"
 )
 ```
+:::
 
 #### 結果
 約8秒で終わりました（Spark の起動時間は含みません）。出力は次のとおりです。
@@ -442,6 +480,7 @@ CALL s3t.system.rewrite_data_files(
 ![Athena で $partitions を参照した結果。dt=2026-11-04 は1ファイル10000行](/images/s3tables-hive-migration-benchmark/athena-partitions-result.png)
 
 #### コミットの履歴
+:::details 参照に使った SQL
 `orders_large$snapshots` は次の SQL で参照しました。
 
 ```sql
@@ -453,6 +492,7 @@ SELECT committed_at, operation,
 FROM "orders_large$snapshots"
 ORDER BY committed_at;
 ```
+:::
 
 ![Athena で $snapshots を参照した結果。11件の append の後に spark の replace が1件](/images/s3tables-hive-migration-benchmark/athena-snapshots-result.png)
 
@@ -488,7 +528,7 @@ ORDER BY committed_at;
 | Q3（1日分の集計） | 907（788〜2,913） | 984（785〜1,827） | 1,296（876〜2,869） |
 | Q4（1件の検索） | 1,035（934〜1,977） | 1,086（937〜1,671） | 1,092（906〜2,530） |
 
-スキャン量は次のとおりで、単位はバイトです。
+スキャン量は次のとおりで単位はバイトです。
 
 | クエリ | コンパクション前（夜） | コンパクション前（翌朝） | 手動コンパクション後 |
 | --- | --- | --- | --- |
@@ -497,12 +537,12 @@ ORDER BY committed_at;
 | Q3（1日分の集計） | 20,282,815 | 20,282,815 | 20,282,815 |
 | Q4（1件の検索） | 153,864 | 153,864 | 153,864 |
 
-同じ状態を測った1回目と2回目でも、中央値は51〜262ミリ秒変わりました。
+同じ状態を測った1回目と2回目でも中央値は51〜262ミリ秒変わりました。
 
 1日分の集計（Q3）は `dt=2026-11-02` だけを読むので、コンパクションの対象のパーティションを読みません。スキャン量も3回とも同じです。それでも手動コンパクション後の中央値は、前の2回より312〜389ミリ秒長くなりました。読むデータが変わらなくても、この程度は変動するということです。
 
 ## 結果から分かること
-手動コンパクションの前後で、実行時間の違いは確認できませんでした。差は、読むデータが変わらない場合にも見られた変動の範囲です。スキャン量は全体の合計（Q2）だけが約14 KB 減りました。対象のパーティションのデータが小さくなったためと考えられます。
+手動コンパクションの前後で実行時間の違いは確認できませんでした。差は読むデータが変わらない場合にも見られた変動の範囲です。スキャン量は全体の合計（Q2）だけが約14 KB 減りました。対象のパーティションのデータが小さくなったためと考えられます。
 
 今回は効果を確認できる条件がそろっていなかった可能性があります。対象は10ファイル、約206 KB で、テーブル全体の約0.2%です。データも1種類で、クエリは4つだけです。小さいファイルがもっと多いテーブルや、そのファイルを多く読むクエリでは、結果が変わる可能性があります。
 
@@ -516,7 +556,7 @@ ORDER BY committed_at;
 | 移行するとクエリは速くなるのか | スキャン量は件数以外で減った。実行時間が短くなる傾向があったのは件数だけだった |
 | コンパクションするとクエリは速くなるのか | 手動コンパクションの前後で実行時間の違いは確認できなかった |
 
-コンパクションを実行する過程で分かったことを、ドキュメントの説明との関係で整理します。
+コンパクションを実行する過程で分かったことをドキュメントの説明との関係で整理します。
 
 | 確認したこと | 結果 | ドキュメントの説明との関係 |
 | --- | --- | --- |
@@ -524,12 +564,12 @@ ORDER BY committed_at;
 | Athena の `OPTIMIZE` | エラーになった | 説明どおり |
 | Spark の `rewrite_data_files` | 10ファイルが1ファイルになった | コミットは Iceberg の仕様の `replace` |
 
-今回の結果は、列が6つの1,200万行（約289 MiB）のテーブル1種類と4つのクエリで確認したもので、差は数百ミリ秒でした。データの種類や量が限られていて、移行やコンパクションの効果が出る条件がそろっていなかった可能性があります。大きいデータ、列の多いテーブル、ファイルがもっと多いテーブル、結合を含むクエリ、ほかのクエリエンジンは確認していません。
+今回の結果は列が6つの1,200万行（約289 MiB）のテーブル1種類と4つのクエリで確認したもので、差は数百ミリ秒でした。データの種類や量が限られていて、移行やコンパクションの効果が出る条件がそろっていなかった可能性があります。大きいデータ、列の多いテーブル、ファイルがもっと多いテーブル、結合を含むクエリ、ほかのクエリエンジンは確認していません。
 
 <br>
 
 # 運用上の考慮点
-今回の結果から、移行を運用する場合は次の点を考慮する必要があると考えます。
+今回の結果から移行を運用する場合は次の点を考慮する必要があると考えます。
 
 | 場面 | 考慮点 | 根拠 |
 | --- | --- | --- |
@@ -544,7 +584,7 @@ ORDER BY committed_at;
 <br>
 
 # おわりに
-本記事ではマネージド移行の前後と、コンパクションの前後のクエリ性能を確認しました。移行でファイルはまとまりスキャン量は減りましたが、今回の条件ではどちらも実行時間の短縮を確認できませんでした。シリーズはこの3本目で終わりです。
+本記事ではマネージド移行の前後とコンパクションの前後のクエリ性能を確認しました。移行でファイルはまとまりスキャン量は減りましたが、今回の条件ではどちらも実行時間の短縮を確認できませんでした。シリーズはこの3本目で終わりです。
 
 <br>
 
