@@ -1,5 +1,5 @@
 ---
-title: "ADKのRAG構成と、元の文書の更新が回答に届くまでを理解する"
+title: "ADKのRAG構成で、元の文書の更新が回答に届くまでを動かして理解する"
 emoji: "📚"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "rag", "vertexai", "ai"]
