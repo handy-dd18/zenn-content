@@ -1,5 +1,5 @@
 ---
-title: "ADKの専門エージェントを、同一プロセスとA2Aで呼び比べて理解する"
+title: "ADKの専門エージェントを同一プロセスとA2Aで呼び比べて理解する"
 emoji: "🔀"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "a2a", "multiagent", "ai"]

@@ -1,5 +1,5 @@
 ---
-title: "ADKのセッション・タスク・記憶を、再起動の前後で動かして理解する"
+title: "ADKのセッション・タスク・記憶を再起動の前後で動かして理解する"
 emoji: "🧠"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "a2a", "vertexai", "ai"]
