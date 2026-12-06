@@ -29,7 +29,7 @@ Agent Development Kit（ADK）は、Google が提供するエージェント開�
 | 検証4 | Memory Bank の埋め込みモデル | 検証3で見つかった日本語の検索の問題が、埋め込みモデルで変わるか |
 
 ## 事前の想定と検証の進め方
-動かす前に、結果の想定を書いてコミットしました。検証したあとで、想定と結果を突き合わせます。想定が外れた箇所は、理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
+動かす前に、結果の想定を書いてコミットしました。想定の1件は、1つの操作について、実行前に「こうなるはず」と書いた期待する結果です（たとえば「インメモリで再起動すると、セッションのイベントが消える」）。各検証の表では、1行を1件として、想定と結果を並べています。検証したあとで、想定と結果を突き合わせます。想定が外れた箇所は、理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
 
 ## シリーズの構成
 本記事は、ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解するシリーズの1本目で、全部で5本あります。1本目と2本目はエージェントを構成する部品の挙動、3本目は部品が壊れたときの影響、4本目と5本目は業務で使うときに加わる権限や文書検索を確認します。
@@ -121,9 +121,9 @@ ADK では、セッション、記憶、タスクをそれぞれ別のクラス�
 | 保存先 | 特徴 | セッション | タスク | 記憶 |
 | --- | --- | --- | --- | --- |
 | インメモリ | 実行中のプロセスのメモリに置く。プロセスが終了すると消える | `InMemorySessionService` | `InMemoryTaskStore` | `InMemoryMemoryService` |
-| SQLite | 手元のファイルにあるデータベース | `DatabaseSessionService` | `DatabaseTaskStore` | なし |
-| Firestore | Google Cloud のドキュメントデータベース。手元ではエミュレータを使う | `FirestoreSessionService` | なし | `FirestoreMemoryService` |
-| マネージド | Google Cloud が管理する、セッションの保存サービス（Sessions）と記憶の保存サービス（Memory Bank） | `VertexAiSessionService` | 対象外 | `VertexAiMemoryBankService` |
+| SQLite | 手元のファイルにあるデータベース | `DatabaseSessionService` | `DatabaseTaskStore` | 実装なし |
+| Firestore | Google Cloud のドキュメントデータベース。手元ではエミュレータを使い、Google Cloud 上のものをこの記事では「実環境」と呼ぶ | `FirestoreSessionService` | 実装なし | `FirestoreMemoryService` |
+| マネージド | Google Cloud が管理する、セッションの保存サービス（Sessions）と記憶の保存サービス（Memory Bank） | `VertexAiSessionService` | 検証対象外（A2A を使わない） | `VertexAiMemoryBankService` |
 
 タスクの保存先には、Firestore 版の公式実装が見当たらなかったので、SQLite で確かめています。
 
@@ -131,9 +131,9 @@ ADK では、セッション、記憶、タスクをそれぞれ別のクラス�
 
 # 検証の準備
 ## 環境
-- 検証1・2: `google-adk` 2.15.1、`a2a-sdk` 1.4.0、LLM は呼ばない
+- 検証1・2: `google-adk` 2.15.1、`a2a-sdk` 1.4.0
 - 検証3: `google-adk` 2.14.1、Gemini 3.5 Flash-Lite
-- 検証4: Terraform（`google-beta` プロバイダー 7.x）、LLM は呼ばない
+- 検証4: Terraform（`google-beta` プロバイダー 7.x）
 
 ## 題材
 題材は架空の経費精算の問い合わせです。検証1と2では、経費精算の規程を答える専門エージェント1つを、A2A のリクエストで呼べる HTTP サーバー（A2A サーバー）にして、手元のプロセスで動かしました。検証3では、時刻を答えるだけの単体のエージェントを Agent Runtime にデプロイしました。
@@ -141,10 +141,10 @@ ADK では、セッション、記憶、タスクをそれぞれ別のクラス�
 ## 検証の範囲と実行場所
 | 検証 | 保存先 | 実行場所 | LLM |
 | --- | --- | --- | --- |
-| 1 | インメモリ、SQLite | 手元（ローカル）のプロセス | 呼ばない（スタブ） |
-| 2 | Firestore | 手元（Firestore エミュレータ）と Google Cloud（Firestore） | 呼ばない（スタブ） |
-| 3 | マネージド | Google Cloud（Agent Runtime） | 呼ぶ（Gemini 3.5 Flash-Lite） |
-| 4 | Memory Bank の埋め込みモデル | Google Cloud（Memory Bank） | 呼ばない |
+| 検証1 | インメモリ、SQLite | 手元（ローカル）のプロセス | 呼ばない（スタブ） |
+| 検証2 | Firestore | 手元（Firestore エミュレータ）と Google Cloud（Firestore） | 呼ばない（スタブ） |
+| 検証3 | マネージド | Google Cloud（Agent Runtime） | 呼ぶ（Gemini 3.5 Flash-Lite） |
+| 検証4 | Memory Bank の埋め込みモデル | Google Cloud（Memory Bank） | 呼ばない |
 
 「LLM」の列は、検証の中で LLM を呼ぶかどうかを表します。検証1と2は、保存先が会話履歴や記憶をどう扱うかだけを見たいので、LLM の代わりに決まった応答を返すスタブを使い、LLM の応答の揺れが結果に混ざらないようにしました。検証4は、記憶を直接登録して検索するだけなので、LLM を使いません。検証3は、Agent Runtime に置いた実際のエージェントに質問して答えさせるため、Gemini を呼びます。
 
@@ -270,7 +270,7 @@ uv run python -m experiments.memory_ops report
 
 # 検証2 Firestore
 ## 検証の目的
-Firestore をセッションと記憶の保存先にしたとき、再起動後に残るかを確認します。手元のエミュレータと実環境で結果が同じかも見ます。Firestore の記憶は日本語の検索で何も見つからないと予想されたため、英語の文と比べて原因を切り分けます。
+Firestore をセッションと記憶の保存先にしたとき、再起動後に残るかを確認します。手元のエミュレータと実環境で結果が同じかも見ます。Firestore の記憶は日本語の検索で何も見つからないと想定されたため、英語の文と比べて原因を切り分けます。
 
 ## 2-1 再起動後の会話履歴
 ### 手順
