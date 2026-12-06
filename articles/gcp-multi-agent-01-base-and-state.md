@@ -440,7 +440,11 @@ uv run python -m deploy.cli delete
 | C-3 | 別の `user_id` でセッションを取得 | できない | できない（`FAILED_PRECONDITION`、メッセージは `does not belong to user`） |
 | C-4 | 再デプロイ後にセッションを取得 | 残る | 残る（4件） |
 
-件数が2件から4件に増えたのは、合言葉の質問と応答が追加されたためです。再デプロイは同じランタイムの更新で、ランタイムを削除した場合は確かめていません。
+件数が2件から4件に増えたのは、合言葉の質問と応答が追加されたためです。
+
+:::message
+注意: 再デプロイは、同じランタイムのコードの更新です。ランタイムを削除して作り直した場合に、セッションが残るかは検証していません。
+:::
 
 :::details 結果の値（抜粋）
 | 操作 | イベント数 | 備考 |
@@ -484,7 +488,7 @@ uv run python $S memories-after-redeploy   # 再デプロイの後
 
 ```text
 ERROR google_adk...vertex_ai_memory_bank_service: Background ingest_events task failed: 403 PERMISSION_DENIED.
-  Permission 'aiplatform.memories.generate' denied on resource 'projects/<N>/locations/us-central1/reasoningEngines/<ID>'
+  Permission 'aiplatform.memories.generate' denied on resource 'projects/<PROJECT_NUMBER>/locations/us-central1/reasoningEngines/<RUNTIME_ID>'
 ```
 
 記憶の生成は ADK の中でバックグラウンドに実行され、失敗は API の戻りには現れず、ランタイムのログにだけ残ります。
@@ -531,7 +535,7 @@ gcloud iam roles create labA01SessionsMemory --project=<PROJECT_ID> \
   --title="lab a01 sessions memory" \
   --permissions=aiplatform.sessions.get,aiplatform.sessions.create,aiplatform.sessionEvents.list,aiplatform.sessionEvents.append,aiplatform.memories.retrieve,aiplatform.memories.generate
 gcloud projects add-iam-policy-binding <PROJECT_ID> \
-  --member=serviceAccount:<サービスアカウント> \
+  --member=serviceAccount:<SERVICE_ACCOUNT> \
   --role=projects/<PROJECT_ID>/roles/labA01SessionsMemory --condition=None
 ```
 
@@ -543,9 +547,17 @@ create: FAILED_PRECONDITION / ask: AttributeError: 'str' object has no attribute
 ```
 :::
 
-権限を足すと、失敗が消えました。足りなかった権限が、失敗の原因です。ただし、権限が足りないのに大半の呼び出しが通る理由は、確認していません。
+権限を足すと、失敗が消えました。足りなかった権限が、失敗の原因です。
 
-公式ドキュメントの [Agent Runtime のセットアップ](https://docs.cloud.google.com/gemini-enterprise-agent-platform/build/runtime/setup)には、カスタムのサービスアカウントには `roles/aiplatform.user` が必要になる可能性が高く、エージェントのコードが必要とするほかのロールも付ける、と書かれています。Sessions と Memory Bank を使うときに必要な権限は、このページや Sessions、Memory Bank の IAM のページでは確認できませんでした。
+:::message
+補足: 権限が足りないのに大半の呼び出しが通る理由は、確認していません。失敗が一部の呼び出しだけに出る条件も分かっていません。
+:::
+
+公式ドキュメントの [Agent Runtime のセットアップ](https://docs.cloud.google.com/gemini-enterprise-agent-platform/build/runtime/setup)には、カスタムのサービスアカウントには `roles/aiplatform.user` が必要になる可能性が高く、エージェントのコードが必要とするほかのロールも付ける、と書かれています。
+
+:::message
+補足: Sessions と Memory Bank を使うときに必要な権限は、このページや Sessions、Memory Bank の IAM のページでは確認できませんでした。そのため、6つの権限が必要だと公式に定められているかは分かりません。この記事は、権限を足す前と後の結果を比べた事実だけを根拠にしています。
+:::
 
 ### 権限を足したあとの結果
 権限を足した状態で、手順1から5を実行しました。表のうち、事前の想定があるのは P-7 から P-9 の3件で、3件とも結果と一致しました。「想定なし」の行は、想定を書いていない確認です。
@@ -573,6 +585,10 @@ INFO sample_agent.server: ADK app is ready                          # 再デプ�
 :::
 
 生成された記憶は、日本語の文を英語の文にしたものでした。日本語のまま保存されることもあり、3-4 の日本語で保存された例では、通勤の1件だけが英語で、残りの3件は日本語でした。
+
+:::message
+注意: 記憶が英語になる条件は、確認していません。権限の有無との関係も、2つのデプロイだけでは判断できません。
+:::
 
 :::details 結果の値（抜粋）
 生成された記憶（4件）
@@ -608,6 +624,10 @@ INFO sample_agent.server: ADK app is ready                          # 再デプ�
 | --- | --- | --- |
 | 日本語で保存されたデプロイ | 3-3 の6つの権限を足していない | 4件。通勤だけが英語で、残りの3件は日本語 |
 | 英語で保存されたデプロイ（3-3 のデプロイ） | 6つの権限を足した | 4件。すべて英語 |
+
+:::message
+注意: 日本語で保存されたデプロイは、6つの権限を足す実験より前に作ったもので、当時の権限を直接確認した記録はありません。表の「足していない」は、作った順序からの判断です。このデプロイで記憶が日本語で保存された理由は、確認していません。
+:::
 
 検索の質問は、どちらのデプロイでも、言い換えの「レシートの名義はどうしていたか」と、共通の言葉を使う「領収書の宛名」です。日本語で保存されたデプロイでは、ほかに「通勤の方法」「昼食の好み」「量子力学」「how do I commute to work」でも検索しました。
 
