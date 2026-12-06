@@ -172,7 +172,7 @@ ADK では、セッション、記憶、タスクをそれぞれ別のクラス�
 - 通勤には自転車を使っていて、雨の日だけバスに乗る
 
 ## 結果の記録
-各検証の結果は JSON で保存し、本文にはその抜粋を載せています。実行の手順は、検証用リポジトリの `articles/01-base-and-state/README.md` にあります。
+各検証の結果は JSON で保存し、本文にはその抜粋を表にして載せています。実行の手順は、検証用リポジトリの `articles/01-base-and-state/README.md` にあります。
 
 <br>
 
@@ -209,21 +209,15 @@ uv run python -m experiments.restart report
 | R-5 | インメモリで、再起動前の `contextId` のまま続きを送るとエラーになるか | エラーにならず、履歴のない新しいセッションになる | エラーにならず、イベントは4件（履歴は引き継がれない） |
 | R-6 | SQLite で、再起動前の `contextId` のまま続きを送ると、履歴が引き継がれるか | 引き継がれる | 引き継がれた（8件） |
 
-:::details 結果の JSON（抜粋）
-```json
-{
-  "memory": {
-    "before": {"events": 4, "task_found": true},
-    "after_restart": {"events": 0, "task_found": false},
-    "follow_up": {"error": false, "events": 4}
-  },
-  "sqlite": {
-    "before": {"events": 4, "task_found": true},
-    "after_restart": {"events": 4, "task_found": true},
-    "follow_up": {"error": false, "events": 8}
-  }
-}
-```
+:::details 結果の値（抜粋）
+| 保存先 | 時点 | イベント数 | タスクの取得 | エラー |
+| --- | --- | --- | --- | --- |
+| インメモリ | 再起動前 | 4 | 取得できる | |
+| インメモリ | 再起動後 | 0 | 取得できない | |
+| インメモリ | 続きを送った後 | 4 | | なし |
+| SQLite | 再起動前 | 4 | 取得できる | |
+| SQLite | 再起動後 | 4 | 取得できる | |
+| SQLite | 続きを送った後 | 8 | | なし |
 :::
 
 ### 分かったこと
@@ -242,21 +236,11 @@ uv run python -m experiments.restart report
 
 M-2 から M-5 の「見つからない」は、日本語では何を検索しても見つからないため、それだけでは分離や消失を確かめたことになりません。そこで、想定なしの対照として、英語の文でも M-1 から M-5 と同じ検索をしました（P-1 は英語の文での確認です）。事前の想定は6件です。
 
-:::details 実行したコマンドと結果の JSON（抜粋）
+:::details 実行したコマンド
 ```bash
 cd shared/expense
 uv run python -m experiments.memory_ops run
 uv run python -m experiments.memory_ops report
-```
-
-```json
-{
-  "observed": {"M-1": "not_found", "M-2": "not_found", "M-3": "not_found", "M-4": "not_found", "M-5": "not_found"},
-  "controls": {
-    "en": {"M-1": "found", "M-2": "not_found", "M-3": "not_found", "M-4": "not_found", "M-5": "not_found"},
-    "ja_exact_run": {"M-1": "found", "M-2": "not_found", "M-3": "not_found", "M-4": "not_found", "M-5": "not_found"}
-  }
-}
 ```
 :::
 
@@ -327,17 +311,12 @@ terraform -chdir=../../articles/01-base-and-state/infra-firestore destroy
 
 タスクはインメモリに置いたので、再起動で消えています。
 
-:::details 結果の JSON（実環境、抜粋）
-```json
-{
-  "target": "firestore-real",
-  "sessions": {
-    "before": {"events": 4, "task_found": true},
-    "after_restart": {"events": 4, "task_found": false},
-    "follow_up": {"error": false, "events": 8}
-  }
-}
-```
+:::details 結果の値（実環境、抜粋）
+| 時点 | イベント数 | タスクの取得 | エラー |
+| --- | --- | --- | --- |
+| 再起動前 | 4 | 取得できる | |
+| 再起動後 | 4 | 取得できない | |
+| 続きを送った後 | 8 | | なし |
 :::
 
 ### 分かったこと
@@ -366,15 +345,11 @@ Firestore にセッションを置くと、再起動後もイベントが残り�
 
 日本語では、何を検索しても見つかりませんでした。保存先の文書を数えると、英語の文は1件、日本語の文は0件でした。エミュレータと実環境で結果は同じです。
 
-:::details 結果の JSON（実環境、抜粋）
-```json
-{
-  "memory": {
-    "en": {"write": {"written": true}, "search_after_restart": {"found": 1, "documents": 1}},
-    "ja": {"write": {"written": true}, "search_after_restart": {"found": 0, "documents": 0}}
-  }
-}
-```
+:::details 結果の値（実環境、抜粋）
+| 記憶の文 | 書き込み | 別プロセスからの検索で見つかった数 | 保存先の文書の数 |
+| --- | --- | --- | --- |
+| 英語 | 成功 | 1 | 1 |
+| 日本語 | 成功 | 0 | 0 |
 :::
 
 想定なしの対照として、検証1-2と同じ5つの操作を、英語の文と、日本語の文の1つの塊で行いました（エミュレータ）。
@@ -467,15 +442,13 @@ uv run python -m deploy.cli delete
 
 件数が2件から4件に増えたのは、合言葉の質問と応答が追加されたためです。再デプロイは同じランタイムの更新で、ランタイムを削除した場合は確かめていません。
 
-:::details 結果の JSON（抜粋）
-```json
-{
-  "after_restart": {"events": 2, "session_returned": true, "answer": "青いクジラ",
-                    "after_answer": {"events": 4, "session_returned": true}},
-  "other_user": {"error": "... Session ... does not belong to user u-other. ... FAILED_PRECONDITION"},
-  "after_redeploy": {"events": 4, "session_returned": true}
-}
-```
+:::details 結果の値（抜粋）
+| 操作 | イベント数 | 備考 |
+| --- | --- | --- |
+| 再起動後にセッションを取得 | 2 | セッションは返る |
+| 合言葉を質問した後 | 4 | 答えは「青いクジラ」 |
+| 別の `user_id` でセッションを取得 | | `FAILED_PRECONDITION`（`Session ... does not belong to user`） |
+| 再デプロイ後にセッションを取得 | 4 | セッションは返る |
 :::
 
 ### 分かったこと
@@ -599,22 +572,23 @@ INFO sample_agent.server: ADK app is ready                          # 再デプ�
 
 生成された記憶は、日本語の文を英語の文にしたものでした。日本語のまま保存されることもあり、3-4 の日本語で保存された例では、通勤の1件だけが英語で、残りの3件は日本語でした。
 
-:::details 結果の JSON（抜粋）
-```json
-{
-  "memories_before": {
-    "facts": [
-      "I commute by bicycle and only use the bus on rainy days.",
-      "I dislike spicy food, so I always choose to eat udon for lunch.",
-      "I have a regular meeting every Tuesday afternoon and reserve a small meeting room.",
-      "When on a business trip to Osaka, I make sure to get the accommodation receipt addressed to my company."
-    ],
-    "answer": "大阪に出張する際は、会社の宛名で宿泊の領収書（レシート）をもらうようにしていました。"
-  },
-  "memories_after_restart":  {"facts": "停止前と同じ4件", "answer": "過去の会話によると、大阪に出張する際は、宿泊施設のレシートを会社宛て（会社名義）でもらうようにしています。"},
-  "memories_after_redeploy": {"facts": "停止前と同じ4件", "answer": "過去の会話によると、大阪に出張する際は、会社宛ての宿泊レシートをもらうようにしていました。"}
-}
-```
+:::details 結果の値（抜粋）
+生成された記憶（4件）
+
+| 記憶 |
+| --- |
+| I commute by bicycle and only use the bus on rainy days. |
+| I dislike spicy food, so I always choose to eat udon for lunch. |
+| I have a regular meeting every Tuesday afternoon and reserve a small meeting room. |
+| When on a business trip to Osaka, I make sure to get the accommodation receipt addressed to my company. |
+
+言い換えの質問への答え
+
+| 時点 | 記憶の数 | 答え |
+| --- | --- | --- |
+| 停止前 | 4 | 大阪に出張する際は、会社の宛名で宿泊の領収書（レシート）をもらうようにしていました。 |
+| 再起動後 | 4（停止前と同じ） | 過去の会話によると、大阪に出張する際は、宿泊施設のレシートを会社宛て（会社名義）でもらうようにしています。 |
+| 再デプロイ後 | 4（停止前と同じ） | 過去の会話によると、大阪に出張する際は、会社宛ての宿泊レシートをもらうようにしていました。 |
 :::
 
 再デプロイ後の答えには、判定の基準にした「会社名」の文字列は含まれていませんが、会社宛てという同じ内容を答えています。
@@ -635,7 +609,7 @@ INFO sample_agent.server: ADK app is ready                          # 再デプ�
 
 記憶が日本語で保存されたデプロイでは、4件が生成され、通勤の記憶だけが英語で保存されました。言い換えで検索した結果は次のとおりです。距離は小さいほど近いことを表します。
 
-| 順位 | 記憶 | 距離 |
+| 順位 | 記憶（日本語で保存されたデプロイ） | 距離 |
 | --- | --- | --- |
 | 1 | 昼食（日本語） | 1.0328 |
 | 2 | 定例会議（日本語） | 1.0328 |
@@ -644,19 +618,17 @@ INFO sample_agent.server: ADK app is ready                          # 再デプ�
 
 日本語の3件は、距離が同じです。後から「通勤の方法」「昼食の好み」「量子力学」で検索しても、同じ値でした。一方で、英語の質問「how do I commute to work」では、英語の通勤の記憶が距離0.8433で1位になりました（ここまでの追加の検索は、想定なしです）。
 
-:::details 結果の JSON（抜粋）
-```json
-{
-  "レシートの名義はどうしていたか": [1.032763, 1.032763, 1.032763, 1.046251],
-  "通勤の方法": [1.032763, 1.032763, 1.032763, 1.046251],
-  "how do I commute to work": [0.843276, 1.115647, 1.115647, 1.115647]
-}
-```
+:::details 検索の言葉ごとの距離（日本語で保存されたデプロイ、1位から4位）
+| 検索の言葉 | 1位 | 2位 | 3位 | 4位 |
+| --- | --- | --- | --- | --- |
+| レシートの名義はどうしていたか | 1.0328 | 1.0328 | 1.0328 | 1.0463 |
+| 通勤の方法 | 1.0328 | 1.0328 | 1.0328 | 1.0463 |
+| how do I commute to work | 0.8433 | 1.1156 | 1.1156 | 1.1156 |
 :::
 
 記憶が4件とも英語で保存されたデプロイ（3-3）でも、同じ言い換えの質問で検索しました。距離は一律にはならず、領収書の記憶は2位でした。「領収書の宛名」で検索しても、同じ順位と距離でした。
 
-| 順位 | 記憶 | 距離 |
+| 順位 | 記憶（英語で保存されたデプロイ） | 距離 |
 | --- | --- | --- |
 | 1 | 昼食（英語） | 1.0061 |
 | 2 | 領収書（英語） | 1.0078 |
@@ -742,17 +714,13 @@ terraform -chdir=articles/01-base-and-state/infra destroy
 
 環境を作り直して実行しても、同じ値でした。
 
-:::details 結果の JSON（抜粋）
-```json
-{
-  "default": {
-    "レシートの名義はどうしていたか": [["meeting", 1.0328], ["commute", 1.0328], ["receipt", 1.0328], ["lunch", 1.0328]]
-  },
-  "multilingual": {
-    "レシートの名義はどうしていたか": [["receipt", 0.747], ["lunch", 0.912], ["commute", 0.924], ["meeting", 0.936]]
-  }
-}
-```
+:::details 「レシートの名義はどうしていたか」の距離（モデル別、1位から4位）
+| 順位 | `text-embedding-005` | `text-multilingual-embedding-002` |
+| --- | --- | --- |
+| 1 | 会議 1.0328 | 領収書 0.747 |
+| 2 | 通勤 1.0328 | 昼食 0.912 |
+| 3 | 領収書 1.0328 | 通勤 0.924 |
+| 4 | 昼食 1.0328 | 会議 0.936 |
 :::
 
 関係のない質問「量子力学」でも、多言語のモデルは4件を返し、距離は0.979以上でした。この呼び出し（`top_k=10`）では、無関係な記憶も結果に含まれます。
