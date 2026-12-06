@@ -6,62 +6,223 @@ topics: ["googlecloud", "adk", "iam", "cloudtrace", "ai"]
 published: false
 ---
 # はじめに
-本記事は、Agent Development Kit（ADK）でマルチエージェントを作って学ぶ中で、権限をエージェント単位に分ける方法と、1つの問い合わせが複数のエージェントを通る様子を Cloud Trace で追う方法を、動かして確認する記録です。
+Agent Development Kit（ADK）は、Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、業務で使うときに欠かせない、権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡を、実際に検証して確認しました。
 
-確認できた範囲と、まだ確認していない範囲は、「結論」と「まとめ」に分けて書いています。検証に使ったコードと予測は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
+## 検証の背景と目的
+マルチエージェントでは、利用者の問い合わせを受ける orchestrator（専門エージェントに仕事を振り分けるエージェント）が、専門エージェントを呼びます。2本目の記事で、利用者を区別する `user_id` は、既定では専門エージェントに伝わらないことを確認しました。呼び出し元がメタデータで伝える方法もありますが、その `user_id` は呼び出し元の申告です。専門エージェントのサーバーに届くのが、認証済みの orchestrator だけという前提でのみ、この方法は安全です。この前提を成り立たせるのが、呼び出し元の認証と、エージェントごとの権限です。
 
-本記事は ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解していくシリーズの4本目です。
+また、問い合わせが複数のエージェントを通ると、失敗や遅れがどのエージェントで起きたのかを、エージェントごとのログだけでは追いにくくなります。1つの問い合わせを1本のトレースで追えれば、通った順序と各エージェントの処理時間を、1か所で確認できます。
 
-1. 状態の置き場所
-2. 専門エージェントの分割単位
-3. 障害注入
-4. 権限の分離とトレース（本記事）
-5. RAG と元の文書の更新
+そこで、次の3点を確認しました。
+
+- エージェントごとにサービスアカウント（SA）を分け、必要最小限のロールだけを付けられるか。ロールを外したとき、呼び出し側にどう見えるか
+- 1つの問い合わせが複数のエージェントを通るとき、1本のトレースで追えるか
+- Agent Gateway（エージェントの通信を経由させて統制する Google Cloud の機能）が、この検証に使ったプロジェクトで使えるか
+
+SA、ロール、トレース、Agent Gateway といった用語は、[前提知識](#前提知識)で説明しています。
+
+## 検証した対象と選んだ理由
+権限は、Google Cloud の IAM（アクセス権を管理する仕組み）で、エージェントの実行環境である Agent Runtime に付けた SA のロールを対象にしました。トレースは、ADK が標準で対応している OpenTelemetry（トレースを出力するための共通の仕組み）と、Google Cloud の Cloud Trace を対象にしました。まず費用がかからない手元で動きを確かめ、そのあと Google Cloud で確かめています。次の4つの検証に分けました。
+
+| 検証 | 場所 | 調べること |
+| --- | --- | --- |
+| 検証1 | 手元 | A2A でつないだ3つのプロセスで、1つの問い合わせが1本のトレースになるか |
+| 検証2 | Google Cloud | エージェント1台を Agent Runtime に出し、orchestrator の SA からロールを外すと、呼び出しがどう失敗するか。反映に何秒かかるか |
+| 検証3 | Google Cloud | Agent Runtime 上の1台が Cloud Trace にトレースを出すか。トレース用のロールを外したとき、応答はどうなるか |
+| 検証4 | Google Cloud | 3台を Agent Runtime に出し、ロールを外すと利用者への応答がどうなるか。トレースは1本につながるか |
+
+検証2と検証3は、1台のエージェントを、権限とトレースの確認だけに使います。orchestrator が専門エージェントを呼ぶ構成は、検証4で確認します。1台で先に確認するのは、3台を作る前に、権限とトレースの基本的な挙動を、少ない資源で確かめるためです。
+
+Agent Gateway は、ドキュメントと `gcloud` で、使えるかどうかを確認しました（[サマリ](#サマリ)に書いています）。
+
+## 検証前の想定と検証の進め方
+動かす前に、結果の想定を書いてコミットしました。検証したあとで、想定と結果を突き合わせて確認しています。想定が外れた箇所は、理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
+
+クラウドの確認は、作成の前に費用の見込みを確認し、確認のたびに作った資源を削除しました。
+
+## シリーズの構成
+本記事は、ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解するシリーズの4本目で、全部で5本あります。1本目と2本目はエージェントを構成する部品の挙動、3本目は部品が壊れたときの影響、4本目と5本目は業務で使うときに加わる権限や文書検索を確認します。
+
+| 本 | 題材 | 確認すること |
+| --- | --- | --- |
+| 1 | 状態の置き場所 | 再起動や再デプロイのあとに、会話履歴と記憶が残るか |
+| 2 | 専門エージェントの分割単位 | 専門エージェントを同じプロセスで呼ぶ場合と、別のプロセスにして呼ぶ場合の違い |
+| 3 | 障害注入 | 部品に障害を起こしたとき、どのユースケースがどう壊れるか |
+| 4（本記事） | 権限の分離とトレース | 権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡 |
+| 5 | RAG と元の文書の更新 | 検索が外れたり古い版を引いたりしたときの応答と、元の文書を更新したときの反映 |
+
+3本目は、部品が壊れる例として、呼び出し権限を外す場合も扱います。本記事は、その権限をエージェントごとに分ける設計と、外したときに呼び出し側にどう見えるかを中心に確認します。
 
 <br>
 
-# 結論
-権限の分離とトレースについて、動かして分かったことは次の 4 点です。まだ確認していない項目は、最後の「まとめ」に分けて書いています。
+# サマリ
+検証して確認した結果と、理解したことをまとめます。
 
-- **`roles/aiplatform.user` をそのまま専門エージェントに付けると、他のエージェントを呼べてしまう。** このロールには、モデルの呼び出し（`aiplatform.endpoints.predict`）と別のエージェントの呼び出し（`aiplatform.reasoningEngines.query`）の両方が入っているためです。権限の分離には、この 2 つを別のカスタムロールに分ける必要がありました。
-- **呼び出し権限を外すと、HTTP 403 で失敗し、反映には 1 分から 2 分かかる。** エラー本文には足りない権限の名前が出ますが、「or it may not exist」とも書かれ、エージェントが存在しない場合と同じ文面です。
-- **既定の計装では、トレースはエージェントごとに別々になる。** ローカルで A2A の 3 プロセスを動かすと、呼び出し側の HTTP クライアントと受け側のサーバーにトレースの文脈（`traceparent`）を渡す計装を足したときだけ、3 つのサービスにまたがる 1 本のトレースになりました。
-- **Agent Runtime 上のトレースは、デプロイ時の環境変数で有効にするまで出ない。トレース用のロールを外しても、応答は成功し、トレースだけが失われる。** 利用者にはエラーが見えないため、気付きにくい障害です。
+:::message
+SA、ロール、カスタムロール、スパン、トレース、Agent Gateway などの用語は、[前提知識](#前提知識)で説明しています。
+:::
+
+## 検証で何が起きたか
+検証ごとに、条件と結果を並べました。
+
+| 検証 | 条件 | 結果 |
+| --- | --- | --- |
+| 検証1（手元） | トレースの文脈を渡す計装なし | プロセスごとに別のトレース（6本）。3つのサービスを含むトレースはない |
+| 検証1（手元） | 計装あり（`traceparent` を渡す） | 3つのサービスにまたがる1本のトレース（305スパン）。親子の関係もつながる |
+| 検証2（Google Cloud） | orchestrator の SA から `agent_invoker` を外す | 呼び出しは HTTP 403（`PERMISSION_DENIED`）で失敗。反映に約51〜59秒。戻すと約106秒で成功に戻る |
+| 検証3（Google Cloud） | テレメトリを有効にして1台をデプロイ | 問い合わせごとに、8スパンのトレースが出る |
+| 検証3（Google Cloud） | トレース用のロール `cloudtrace.agent` を外す | 応答は成功（HTTP 200）。トレースが失われるかは確認していない |
+| 検証4（Google Cloud） | 3台に、エージェントごとのカスタムロールだけを付ける | UC-1〜3 が成功する |
+| 検証4（Google Cloud） | orchestrator の SA から `agent_invoker` を外す | 利用者への応答は HTTP 200、タスクは `COMPLETED`。本文に「A2A request failed: HTTP Error 403」が入り、期待する内容は含まれない（UC-1〜3 すべて） |
+| 検証4（Google Cloud） | 3台のトレース（環境変数でテレメトリを有効にしただけ） | 3台ともトレースが出る。エージェントごとに別のトレースで、複数のエージェントにまたがるものは0本 |
+| 検証4（Google Cloud） | httpx の計装のパッケージを足す | orchestrator と専門エージェントにまたがる1本のトレースになる（UC-3 は3台、249スパン） |
+| Agent Gateway | ドキュメントと `gcloud` | ドキュメントでは2026年6月22日に GA。`gcloud` での確認は、Network Services API が有効でなく権限エラー。コンソールでは未確認 |
+
+表の補足は次のとおりです。
+
+- 「ロールを外す」は、`terraform apply` で SA へのロールの付与を削除することです。`agent_invoker` はエージェントを呼ぶ権限のカスタムロール、`cloudtrace.agent` はトレースを書き込む既定のロールを指します。
+- 検証4では、ランタイムのログに `resourcemanager.projects.get` の `PermissionDenied` が出ていましたが、トレースは出ました（[4-3](#4-3-3台のトレース)）。
+- Cloud Trace は、コンソールの画面ではなく、全ページを読む Cloud Trace API の一覧で確認しました。画面での確認は未完了です。確認できなかった項目は、[まとめ](#検証で確認できなかったこと)に並べました。
+- 検証4はスタブモデルです。本物の LLM が、専門エージェントのエラーの文字列を、どう返事にするかは確認していません。
+
+## 理解したこと
+- 既定のロールの `roles/aiplatform.user` は、モデルを呼ぶ権限と、別のエージェントを呼ぶ権限をまとめて持ちます。専門エージェントに付けると他のエージェントを呼べてしまうので、権限をエージェントごとに分けるには、カスタムロールに分ける必要がありました。
+- 呼び出し権限を外すと、エラー本文に足りない権限の名前が出ますが、エージェントが存在しない場合と同じ文面です。反映には1分近くかかり、変更の直後は成功することがあります。
+- orchestrator は、専門エージェントの 403 を、利用者への HTTP エラーにしません。利用者には HTTP 200 で、失敗が本文に書かれた返事が届きます。
+- トレースは、エージェントごとに別のプロセスで動かすと、既定ではエージェントごとに別々になります。トレースの文脈を HTTP で渡す計装を足すと、1本につながりました。手元でも Agent Runtime でも同じでした。
 
 <br>
 
 # 前提知識
-## 2本目の結果から引き継ぐこと
-2本目でローカルで動かしたところ、利用者の `user_id` は既定では A2A を越えて専門エージェントに伝わらないことを確認しました。メタデータで伝える方法は呼び出し元の申告です。サーバーに届くのが認証済みのオーケストレーターだけという前提でのみ、安全です。
+## ADK とこの記事で使う用語
+ADK は、LLM を使って問い合わせに答えるエージェントを、Python などで書くためのフレームワークです。この記事には、次の用語が出てきます。
 
-この前提を成り立たせる仕組みが本記事の対象です。具体的には呼び出し元の認証とエージェント単位の権限です。
+| 用語 | 意味 |
+| --- | --- |
+| セッション | 利用者とエージェントの1つの会話。セッション ID で区別する |
+| タスク | A2A でエージェントに依頼した1件の処理と、その状態（`COMPLETED` など）。A2A サーバーが保存する |
+| `user_id` | 利用者を区別する ID |
+| A2A | エージェント同士が通信するためのプロトコル |
+| A2A サーバー | エージェントを A2A のリクエストで呼べるようにした HTTP サーバー。エージェントと同じプロセスで動く |
+| orchestrator | 利用者の問い合わせを受け、内容に応じて専門エージェントを呼ぶエージェント |
+| 専門エージェント | 1つの仕事だけを担当するエージェント。この記事では、規程を検索する `policy_agent` と、申請の状況を調べる `status_agent` |
+| スタブ | 本物の LLM の代わりに、決まった形で返事を作る模擬のモデル。LLM の費用と、返事のばらつきをなくし、権限とトレースの挙動だけを見るために使う。この記事の検証のうち、検証1と検証4で使った |
+| マネージドの A2A エージェント | Agent Runtime に、A2A で呼べる形でデプロイするための仕組み（Vertex AI SDK の `A2aAgent`）。検証4で使った |
+| Agent Runtime | ADK などで作ったエージェントをホスト、デプロイ、スケールするための、Google Cloud のフルマネージドの実行環境。インスタンス数の最小を0にすると、利用がないときはインスタンスが0台になる |
+
+## 検証で扱うユースケース
+経費精算の問い合わせを題材にしました。orchestrator が問い合わせを受け、規程の質問は `policy_agent`、申請の状況は `status_agent` に振り分けます。検証では、次の3つの問い合わせを送りました。
+
+| ID | 問い合わせ | 通るエージェント |
+| --- | --- | --- |
+| UC-1 | 「宿泊費の上限を教えて」（規程を尋ねる） | orchestrator、`policy_agent` |
+| UC-2 | 「APP-0001 の状況は？」（申請の状況を尋ねる） | orchestrator、`status_agent` |
+| UC-3 | 「交通費の規程と、私の申請の状況を教えて」（両方を尋ねる） | orchestrator、`policy_agent`、`status_agent` |
+
+シリーズの他の記事には、同じ会話の続きを尋ねる UC-4 と、以前の会話で伝えたことを尋ねる UC-5 があります。この記事では、エージェント間の呼び出しだけを調べるので、UC-4 と UC-5 は検証対象外です。
+
+## 権限に関する用語
+| 用語 | 意味 |
+| --- | --- |
+| サービスアカウント（SA） | 人ではなく、プログラムに与える Google Cloud 上の ID。Agent Runtime では、エージェントを動かすときの ID として指定できる |
+| 権限（permission） | 1つの操作を許す設定。たとえば `aiplatform.reasoningEngines.query` は、Agent Runtime のエージェントを呼び出す権限 |
+| ロール | 権限をまとめたもの。ID にロールを付けて、権限を与える |
+| カスタムロール | 自分で権限を選んで作るロール。既定のロールが、必要な権限より広いときに使う |
+| 借用（impersonation） | 自分の資格情報で、別の SA になりかわってトークンを取得すること。借用には、その SA に対する `roles/iam.serviceAccountTokenCreator` が要る |
+
+`roles/aiplatform.user` は、Vertex AI の利用に使う既定のロールです。このロールには、モデルを呼ぶ権限（`aiplatform.endpoints.predict`）と、Agent Runtime のエージェントを呼ぶ権限（`aiplatform.reasoningEngines.query`）の両方が入っています（`gcloud iam roles describe roles/aiplatform.user` で確認しました）。
+
+## トレースに関する用語
+| 用語 | 意味 |
+| --- | --- |
+| スパン | 処理1つ分の、開始と終了の記録。「エージェントを実行した」「ツールを呼んだ」などが1スパン |
+| トレース | 1つの問い合わせに関するスパンの集まり。同じ `trace_id` を持つ |
+| OpenTelemetry | スパンなどを出力するための共通の仕組み。ADK が対応している |
+| `traceparent` | トレースの識別子を、HTTP ヘッダーで次のプロセスへ渡すための標準的な形式 |
+| Cloud Trace | Google Cloud のトレースの保存と表示のサービス。Agent Runtime のエージェントは、有効にすると、ここにスパンを出力する |
+| Agent Gateway | Google Cloud のドキュメントでは、エージェントの通信を経由させて統制する機能とされている。この記事では、使えるかどうかだけを確認した |
 
 <br>
 
 # 検証の準備
-## トレースの確認に使った構成
-orchestrator、policy_agent、status_agent を、A2A でつないだ 3 つの別プロセスとして起動しました。モデルはスタブです。問い合わせは、規程と申請状況を組み合わせて尋ねるもの（本シリーズの UC-3）を 1 回送りました。各プロセスは、終わったスパンを自分のファイルに書き出します。実行後に、全プロセスのスパンを `trace_id` でまとめ、1 本のトレースに何個のサービスが入っているかを数えました。
+## 環境
+- 検証1: `google-adk` 2.15.1、`a2a-sdk` 1.4.0、`opentelemetry-sdk` 1.45.2、`opentelemetry-instrumentation-httpx` と `opentelemetry-instrumentation-starlette` 0.66b2。モデルはスタブ
+- 検証2・3: `sample_agent`（リポジトリにある、時刻を答える単純なエージェント。Gemini 3.5 Flash-Lite）。Agent Runtime のカスタムコンテナとしてデプロイした
+- 検証4: `google-adk` 2.15.1、`a2a-sdk` 1.4.0。Agent Runtime のマネージドの A2A エージェントとしてデプロイした。モデルはスタブ
+- リージョンは `us-central1`、Terraform は 1.11.4
 
-トレースの文脈を渡す計装は、環境変数 `TRACE_PROPAGATION` で切り替えます。`true` のとき、呼び出し側の httpx（A2A クライアントが使う HTTP クライアント）に `traceparent` を付ける計装と、受け側の Starlette にそれを取り出す計装を有効にします。予測は、実行の前に [コミットしました](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/4cbe8c2/articles/04-permissions-tracing/predictions/trace.yaml)。
+## 検証の範囲と実行場所
+| 確認すること | 場所 | 状況 |
+| --- | --- | --- |
+| トレースが A2A のプロセスをまたいでつながるか | 手元 | 検証1 |
+| ロールを外したときの失敗の仕方 | Google Cloud | 検証2、検証4 |
+| Agent Runtime からトレースが出る条件 | Google Cloud | 検証3、検証4 |
+| Cloud Trace と Agent Gateway のコンソール画面での確認 | Google Cloud | 未完了（操作できる環境がなかった。Cloud Trace は API の一覧で、Agent Gateway は `gcloud` で代わりに確認した） |
+| セッションと記憶を使う経路の最小権限 | Google Cloud | 検証対象外（スタブモデルでは、その経路を通らない） |
+
+:::details 作成した Google Cloud のリソース
+検証用に、このリポジトリの `articles/04-permissions-tracing/infra/` の Terraform で、次のリソースを作り、測定ごとに削除しました。名前はすべて `lab-a04` で始まります。
+
+| リソース | 数 | 内容 |
+| --- | --- | --- |
+| サービスアカウント | 3 | orchestrator、policy、status のエージェントごとに1つ |
+| カスタムロール | 3 | モデル呼び出し、エージェント呼び出し、セッションと記憶 |
+| プロジェクトへのロールの付与 | 17（orchestrator 7、専門エージェントが各5） | エージェントごとに必要なロールだけを付ける。付与は `google_project_iam_member`（加算のみ）で行い、`iam_policy` や `iam_binding` は使わない |
+| SA に対する付与 | 4 | 自分が、各 SA を付けてエージェントをデプロイするための付与が3つと、orchestrator の SA を借用するための付与が1つ |
+| ステージング用の Cloud Storage バケット | 1 | 検証4のデプロイ用 |
+| Agent Runtime | 1または3 | 検証2・3は1台、検証4は3台 |
+:::
 
 <br>
 
-# 検証：1 つの問い合わせは、1 本のトレースで追えるか（ローカル）
-## 既定の計装では、プロセスごとに別のトレースになる
-`TRACE_PROPAGATION` を付けずに実行すると、トレースは 6 本できました。orchestrator、policy_agent、status_agent の 3 つのサービスが、それぞれ自分のトレースを持っています。主な 3 本のスパン数は 102、76、76 で、どれもサービスは 1 つだけでした。残りの 3 本は 1 スパンずつで、これも別トレースです。
+# 検証1 A2A のプロセスをまたいだトレース（手元）
+## 検証の目的
+orchestrator と2つの専門エージェントを、A2A でつないだ別々のプロセスとして動かしたとき、1つの問い合わせが1本のトレースになるかを確認します。トレースの識別子（`trace_id`）が、HTTP のリクエストを越えて次のプロセスに渡される必要があるので、渡す仕組みを足した場合と足さない場合を比べます。
 
-事前の予測は「別のトレースになる」で、確信度は低としていました。a2a-sdk や ADK がトレースの文脈を渡している可能性を排除できなかったためです。結果は予測のとおりでした。
+## 1-1 既定の計装でのトレース
+### 手順
+orchestrator、`policy_agent`、`status_agent` を3つの別プロセスとして起動し、UC-3 を orchestrator に1回送りました。各プロセスは、終わったスパンを自分のファイルに書き出します。実行後に、全プロセスのスパンを `trace_id` でまとめ、1本のトレースにいくつのサービスが入っているかを数えました。ファイルに書き出すのは、3つのプロセスのスパンを、外部のサービスなしで1か所に集めるためです。
 
-## 計装を足すと、3 つのサービスにまたがる 1 本になる
-`TRACE_PROPAGATION=true` で同じ問い合わせを送ると、orchestrator、policy_agent、status_agent の 3 つを含む 1 本のトレースができました。スパンは 305 個で、根は 1 つ、親が同じトレースの中に見つからないスパンはありませんでした。ほかに、各 4 スパンの小さなトレースが 4 本できています。何の呼び出しか（エージェントカードの取得など）は確認していません。
+:::details 実行したコマンド
+`shared/expense` で実行します。`--out` は、スパンを書き出すディレクトリです。
 
-| 条件 | トレース数 | 3 サービスを含むトレース |
+```bash
+uv run python -m experiments.trace_local --out /tmp/trace_off
+```
+:::
+
+### 結果
+トレースは6本できました。3つのサービスは、それぞれ自分のトレースを持ち、1本のトレースに入っているサービスは1つだけでした。
+
+| トレース | サービス | スパン数 |
+| --- | --- | --- |
+| 1 | orchestrator | 102 |
+| 2 | `policy_agent` | 76 |
+| 3 | `status_agent` | 76 |
+| 4〜6 | 各サービス | 各1 |
+
+### 分かったこと
+計装を足さない構成では、orchestrator が専門エージェントを呼んでも、トレースは1本にならず、プロセスごとに別々になります。呼び出し側のスパンと受け側のスパンが、同じ `trace_id` で結ばれないためです。
+
+## 1-2 トレースの文脈を渡す計装を足す
+### 手順
+呼び出し側の HTTP クライアント（httpx。A2A クライアントが使う）に `traceparent` を付ける計装と、受け側の Starlette にそれを取り出す計装を有効にして、同じ問い合わせを送りました。計装は、環境変数 `TRACE_PROPAGATION=true` で切り替えます。
+
+:::details 実行したコマンド
+```bash
+uv run python -m experiments.trace_local --out /tmp/trace_on --propagation
+```
+:::
+
+### 結果
+orchestrator、`policy_agent`、`status_agent` の3つを含む、305スパンの1本のトレースができました。根のスパンは1つで、親が同じトレースの中に見つからないスパンはありませんでした。ほかに、各4スパンの小さなトレースが4本できています。何の呼び出しか（エージェントカードの取得など）は確認していません。
+
+| 条件 | トレース数 | 3つのサービスを含むトレース |
 | --- | --- | --- |
 | 計装なし | 6 | なし |
-| `TRACE_PROPAGATION=true` | 5 | 1 本（305 スパン） |
+| `TRACE_PROPAGATION=true` | 5 | 1本（305スパン） |
 
-## 親子の関係は、プロセスをまたいでつながる
-1 本にまとまったトレースで、policy_agent 側の `invoke_agent policy_agent` から根までの親をたどりました。status_agent も同じ形です。
+1本にまとまったトレースで、`policy_agent` 側の `invoke_agent` から根までの親をたどると、次の順でした。`status_agent` も同じ形です。
 
 ```text
 orchestrator: invoke_agent orchestrator
@@ -72,85 +233,341 @@ orchestrator: invoke_agent orchestrator
   > invoke_workflow policy_agent > invoke_agent policy_agent
 ```
 
-orchestrator が専門エージェントを `AgentTool` で包んで呼ぶため、`execute_tool policy_agent` のスパンの下に呼び出し側の `invoke_agent` があります。その下の HTTP の POST を境に、サービスが policy_agent に変わります。サービスの区別は、各プロセスのリソース属性 `service.name` にエージェント名を入れて行いました。
+### 分かったこと
+トレースの文脈を渡す計装を、呼び出し側と受け側の両方に足すと、3つのプロセスにまたがる1本のトレースになり、親子の関係も保たれます。orchestrator は専門エージェントを `AgentTool`（エージェントをツールとして呼ぶ ADK の部品）で包んで呼ぶため、`execute_tool policy_agent` のスパンの下に、呼び出し側の `invoke_agent` が付きます。
 
-## ここまでで確認していないこと
-次の 2 点は、クラウドでしか確認できません。
-
-- Agent Runtime 上でも、同じ計装で 1 本になるか。ADK のコードには、Agent Runtime が `Google-Agent-Engine-Traceparent` という独自のヘッダーでトレースの文脈を渡す記述があります。ローカルの結果が、そのまま当てはまるとは限りません。
-- Cloud Trace の画面で、サービス名の区別とスパンの親子関係がどう見えるか。
-
-<br>
-
-# 検証：Agent Runtime 上のエージェントは Cloud Trace に出るか（クラウド、1 エージェント）
-## デプロイ時に環境変数を付けるまで、トレースは出なかった
-`sample_agent` を Agent Runtime にカスタムコンテナとしてデプロイし、専用のサービスアカウントで動かしました。最初のデプロイでは、問い合わせが成功（HTTP 200）しても、Cloud Trace にトレースは 0 本でした。公式ドキュメントに従い、デプロイ時の環境変数 `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true` を付けて更新すると、トレースが出ました。この変数は、予約された接頭辞（`GOOGLE_CLOUD_AGENT_ENGINE`）を持つため、このリポジトリのデプロイ用の設定は通常、拒否します。そこで、ドキュメントが指定するこの 1 つだけを、別の設定項目 `RUNTIME_ENABLE_TELEMETRY` から付けられるようにしました。
-
-## 1 回の問い合わせが、1 本のトレースになる
-同じ問い合わせを 2 回送ると、Cloud Trace API の一覧に、それぞれ 8 スパンのトレースが 1 本ずつ出ました。スパンには `POST /api/stream_reasoning_engine`、`invoke_workflow`、`invoke_agent`、`generate_content`、`execute_tool` が含まれます。セッション作成の呼び出し（`POST /api/reasoning_engine`）は、3 スパンの別のトレースでした。
-
-ここで確認できたのは 1 つのエージェントの中だけです。複数のエージェントを Agent Runtime に出した場合に 1 本になるかは、未確認です。また、確認は Cloud Trace API の一覧で行い、コンソールの画面は見ていません。
+### 検証前の想定と結果
+| 項目 | 想定 | 結果 |
+| --- | --- | --- |
+| 既定の計装でのトレース | プロセスごとに別のトレースになる | 別のトレース（6本） |
+| 計装を足した後のトレース | 1本になる | 1本（305スパン） |
+| 専門エージェントの呼び出しのスパン | 親子の関係に現れる | 現れた |
 
 <br>
 
-# 検証：ロールを外すと、どう失敗するか（クラウド）
-## 構成
-エージェントごとにサービスアカウント（SA）を作り、必要最小限のロールだけを付けました。`roles/aiplatform.user` には、モデルの呼び出し（`aiplatform.endpoints.predict`）と、別のエージェントの呼び出し（`aiplatform.reasoningEngines.query`）の両方が入っています（`gcloud iam roles describe` で確認）。専門エージェントに付けると、他のエージェントを呼べてしまうので、この 2 つをカスタムロールに分けました。Terraform の plan は、SA 3、カスタムロール 3、ロールの付与 17 の、23 リソースの追加でした。
+# 検証2 ロールを外したときの失敗（Google Cloud）
+## 検証の目的
+エージェントごとに SA を分け、必要最小限のロールだけを付けたうえで、orchestrator の SA から、別のエージェントを呼ぶロールを外します。外したときに、呼び出しがどのような形で失敗するか、外してから失敗するまでに何秒かかるかを確認します。
 
-orchestrator をクラウドで動かす手順はまだないので、`sample_agent` を専門エージェント役としてデプロイし、orchestrator の SA を借用して手元から呼びました（SA の借用には `serviceAccountTokenCreator` が要ります）。そのため、ここで見たのは IAM の失敗の形です。ユーザーに返る応答がどう分類されるかは、見ていません。
+## 2-1 エージェントごとの SA とロール
+### 手順
+`roles/aiplatform.user` には、別のエージェントを呼ぶ権限も入っています。専門エージェントにこのロールを付けると、他のエージェントを呼べてしまうので、モデルを呼ぶ権限と、エージェントを呼ぶ権限を、別のカスタムロールに分けました。Terraform で、orchestrator、`policy_agent`、`status_agent` ごとに SA を作り、次のロールを付けました。
 
-## 外すと、HTTP 403 になる
-orchestrator の SA から、別エージェントの呼び出しを許す `agent_invoker`（`aiplatform.reasoningEngines.query` を含む）を外しました。外す前の呼び出しは HTTP 200 で、外した後は HTTP 403（`PERMISSION_DENIED`）になりました。本文は「Permission 'aiplatform.reasoningEngines.query' denied on resource …（or it may not exist）」で、足りない権限の名前が示されます。末尾の「or it may not exist」から、権限がない場合と、エージェントが存在しない場合は、このメッセージだけでは区別できません。
+| ロール | orchestrator | 専門エージェント |
+| --- | --- | --- |
+| モデル呼び出し（`model_caller`） | あり | あり |
+| エージェント呼び出し（`agent_invoker`） | あり | なし |
+| セッションと記憶（`state_user`） | あり | なし |
+| ログ、メトリクス、トレースの書き込みなどの既定のロール | あり | あり |
 
-## 反映には、1 分から 2 分かかる
-外す `apply` が完了してから最初の 403 までは、1 回目が約 59 秒、2 回目が約 51 秒でした。それまでの呼び出しは成功し続けています。戻す `apply` の完了から最初の 200 までは、2 回目で約 106 秒でした（1 回目は確認の開始が遅れ、測れていません）。ロールを外した直後は、権限が残っているように見える時間があります。
+:::details 実行したコマンド
+`articles/04-permissions-tracing/infra` で実行します。プロジェクト ID と自分のアカウントは、環境変数で渡します。
 
-## トレースのロールを外すと、応答は成功し、トレースだけが失われる
-ランタイムの SA から `cloudtrace.agent` を外して 3 回呼ぶと、3 回とも HTTP 200 で応答し、その間のトレースは 0 本でした。ロールを戻して 3 回呼ぶと、6 本のトレースが出ました（問い合わせ 3 回分と、セッション作成 3 回分と推測しています）。トレースの送信に失敗しても、利用者に見えるエラーにはならないので、気付きにくい障害になります。
+```bash
+export TF_VAR_project_id="$(gcloud config get-value project)"
+export TF_VAR_deployer_members='["user:YOUR_ACCOUNT"]'
+export TF_VAR_impersonators='["user:YOUR_ACCOUNT"]'
+terraform plan
+terraform apply
+```
+:::
+
+### 結果
+`terraform plan` は23リソースの追加でした。内訳は、SA 3、カスタムロール 3、プロジェクトへのロールの付与 17です。デプロイ用と借用用の付与（4つ）を加えた `terraform apply` は、27リソースの作成に成功しました。
+
+### 分かったこと
+エージェントごとに SA を分け、呼び出しの権限を orchestrator だけに付けることは、Terraform で表現できます。`state_user` に入れたセッションと記憶の権限は、最初の推測のままで、最小の集合かどうかは確認していません。
+
+## 2-2 ロールを外したときの失敗
+### 手順
+`sample_agent` を、`policy` の SA でデプロイしました。orchestrator の SA を借用して、手元から呼びました。呼び出すエージェントはこの1台だけで、orchestrator をクラウドで動かしてはいません。そのため、ここで見るのは、呼び出し権限の欠如が API にどう見えるかです。
+
+:::details 実行したコマンド
+デプロイは `agents/sample_agent` で、呼び出しと Terraform の操作は次のとおりです。
+
+```bash
+# デプロイ（RUNTIME_SERVICE_ACCOUNT は policy の SA）
+AGENT_DISPLAY_NAME=sample-agent-a04 SESSION_BACKEND=memory \
+RUNTIME_SERVICE_ACCOUNT=lab-a04-policy@PROJECT_ID.iam.gserviceaccount.com \
+uv run python -m deploy.cli deploy
+
+# orchestrator の SA を借用して呼ぶ（shared/expense で実行）
+uv run python -m experiments.invoke_as --engine RESOURCE_NAME \
+  --sa lab-a04-orchestrator@PROJECT_ID.iam.gserviceaccount.com "今何時？"
+
+# orchestrator の SA から agent_invoker を外す（infra で実行）
+terraform apply -var='withheld_roles={orchestrator=["agent_invoker"]}'
+
+# 戻す
+terraform apply
+```
+:::
+
+### 結果
+ロールを外す前の呼び出しは HTTP 200 で成功しました。外した後は HTTP 403（`PERMISSION_DENIED`）で失敗しました。エラー本文は次のとおりです。
+
+:::details エラー本文（抜粋。プロジェクト番号とエージェントの ID は置き換えた）
+```text
+Permission 'aiplatform.reasoningEngines.query' denied on resource
+'//aiplatform.googleapis.com/projects/<N>/locations/us-central1/reasoningEngines/<ID>'
+(or it may not exist). ...
+reason: IAM_PERMISSION_DENIED
+permission: aiplatform.reasoningEngines.query
+```
+:::
+
+### 分かったこと
+呼び出し権限を外すと、HTTP 403 で失敗し、本文に足りない権限の名前が出ます。同じ文面に「or it may not exist」とあるので、権限がない場合と、エージェントが存在しない場合は、この文面だけでは区別できません。
+
+## 2-3 反映にかかる時間
+### 手順
+`terraform apply` が完了した時刻を起点に、数秒おきに同じ呼び出しを繰り返し、最初の 403 までと、ロールを戻した後の最初の 200 までの時間を測りました。外す操作は2回、戻す操作は1回測りました。
+
+### 結果
+| 操作 | 起点（`apply` の完了） | 結果が変わった最初の呼び出し | 経過時間 |
+| --- | --- | --- | --- |
+| 外す（a） | 21:45:08 | 21:46:07（403） | 約59秒 |
+| 外す（b） | 21:52:31 | 21:53:22（403） | 約51秒 |
+| 戻す | 21:53:40 | 21:55:26（200） | 約106秒 |
+
+### 分かったこと
+ロールを外してから 403 になるまでに、1分近くかかりました。その間の呼び出しは成功し続けます。戻した後も、成功に戻るまでに2分近くかかりました。ロールを変えた直後に呼び出しが成功しても、変更が反映されていないだけの場合があります。
+
+### 検証前の想定と結果
+| 項目 | 想定 | 結果 |
+| --- | --- | --- |
+| `roles/aiplatform.user` で他のエージェントを呼べるか | 呼べる | 呼べる（権限の一覧で確認） |
+| ロールを外した直後の呼び出し | HTTP 403 | HTTP 403 |
+| 反映の遅れ | 数分以内に観測される | 約51〜59秒 |
+| ロールを戻した後 | 成功に戻る | 約106秒で戻る |
+
+<br>
+
+# 検証3 Agent Runtime から Cloud Trace へ（Google Cloud）
+## 検証の目的
+Agent Runtime 上の1台のエージェントが、Cloud Trace にスパンを出すことを確認します。あわせて、トレースを書き込むロールを外したとき、エージェントの応答がどうなるかを確認します。
+
+## 3-1 テレメトリを有効にした1台のトレース
+### 手順
+検証2と同じ `sample_agent` を、ドキュメントに従い、デプロイ時の環境変数 `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true` を付けてデプロイし、問い合わせを2回送りました。この環境変数は、Agent Runtime が予約した接頭辞（`GOOGLE_CLOUD_AGENT_ENGINE`）を持ちます。リポジトリのデプロイ用の設定は、予約された変数を通常は拒否するので、この1つだけを `RUNTIME_ENABLE_TELEMETRY=true` で付けられるようにしました。
+
+トレースの確認は、コンソールの画面ではなく、Cloud Trace API の一覧で行いました。画面を操作できる環境がなかったためです。この API は、条件に合うトレースがない場合でも、空のページと次のページのトークン（`nextPageToken`）を返すことがあります。トレースが見つからないと判断する前に、トークンがなくなるまで全ページを読む必要があります。
+
+:::details 実行したコマンド
+```bash
+# テレメトリを有効にしてデプロイする（agents/sample_agent で実行）
+AGENT_DISPLAY_NAME=sample-agent-a04 SESSION_BACKEND=memory \
+RUNTIME_SERVICE_ACCOUNT=lab-a04-policy@PROJECT_ID.iam.gserviceaccount.com \
+RUNTIME_ENABLE_TELEMETRY=true \
+uv run python -m deploy.cli deploy
+
+# Cloud Trace API でトレースを一覧する（shared/expense で実行。全ページを読む）
+uv run python -m experiments.a04_runtime traces --since 2026-12-06T12:30:00Z
+```
+:::
+
+### 結果
+問い合わせを2回送ると、根が `POST /api/stream_reasoning_engine` の、8スパンのトレースが2本出ました。スパンには、`invoke_workflow`、`invoke_agent`、`generate_content`、`execute_tool` が含まれていました。
+
+### 分かったこと
+テレメトリを有効にして Agent Runtime に出した1台は、Cloud Trace にトレースを出します。環境変数を付けないデプロイでトレースが出るかどうかは、確認していません。
+
+## 3-2 トレース用のロールを外したときの応答
+### 手順
+ランタイムの SA（`policy`）から、トレースを書き込む `roles/cloudtrace.agent` を外し、反映を待って3回呼びました。呼び出しには、検証2と同じ `invoke_as` を使いました。
+
+### 結果
+3回とも HTTP 200 で応答しました。
+
+### 分かったこと
+トレース用のロールが外れても、エージェントの応答は成功します。トレースが失われるかどうかは、確認していません。
+
+### 検証前の想定と結果
+| 項目 | 想定 | 結果 |
+| --- | --- | --- |
+| テレメトリを有効にした1台 | トレースが出る | 出た（8スパン） |
+| `cloudtrace.agent` を外した後の応答 | 成功する | 成功した（HTTP 200） |
+| `cloudtrace.agent` を外した後のトレース | 失われる | 確認していない |
+
+<br>
+
+# 検証4 3つのエージェントを Agent Runtime に出す（Google Cloud）
+## 検証の目的
+orchestrator と2つの専門エージェントの3台を、エージェントごとの SA で Agent Runtime に出し、次の2点を確認します。orchestrator の SA から、エージェントを呼ぶロールを外したとき、利用者に返る応答がどうなるか。クラウドでも、1つの問い合わせが1本のトレースになるか。
+
+検証2では、1台を借用した SA で直接呼んだので、orchestrator が専門エージェントの失敗を、利用者にどう返すかは見えませんでした。検証4では、orchestrator に UC-1〜3 を送り、利用者に返る応答そのものを見ます。
+
+## 4-1 3台のデプロイと、ロールを外す前の応答
+### 手順
+2本目の記事で作った、マネージドの A2A エージェントとしてデプロイする CLI を使い、3台をデプロイしました。名前は `lab-a04-orchestrator`、`lab-a04-policy-agent`、`lab-a04-status-agent` で、SA は検証2で作ったものを、エージェントごとに指定しました。orchestrator は、専門エージェントを Google の資格情報（トークン）付きの A2A で呼びます。デプロイ時に、テレメトリを有効にする環境変数も付けました。
+
+その後、orchestrator に UC-1〜3 を1回ずつ、15秒の間隔で送りました。間隔を空けるのは、A2A のリクエストにはプロジェクトとリージョンごとの上限（1分あたり10回）があり、同じプロジェクトで測っている別の記事の測定に影響しないようにするためです。
+
+:::details 実行したコマンド
+2本目の記事のデプロイ用 CLI（リポジトリの `shared/expense/deploy/cli.py`）を、環境変数で記事4用に切り替えて使いました。`RUNTIME_SERVICE_ACCOUNT` は、エージェントごとに変えます。
+
+```bash
+# 2本目の CLI の role_env に、次の1行を足してから実行する（テレメトリの有効化）
+#   env["GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY"] = "true"
+export GOOGLE_CLOUD_PROJECT=PROJECT_ID AGENT_DISPLAY_NAME=lab-a04 STAGING_BUCKET=BUCKET_NAME
+for role in policy_agent status_agent orchestrator; do
+  # policy_agent は lab-a04-policy、status_agent は lab-a04-status、orchestrator は lab-a04-orchestrator
+  RUNTIME_SERVICE_ACCOUNT=lab-a04-XXX@PROJECT_ID.iam.gserviceaccount.com \
+  uv run python -m deploy.cli create --role $role -y
+done
+
+# UC-1〜3 を orchestrator に送る（shared/expense で実行）
+uv run python -m experiments.a04_runtime uc --repeat 1 --pace 15 --label baseline
+```
+:::
+
+### 結果
+3台のデプロイは、1台あたり3〜4分で完了しました。UC-1〜3 は、どれも HTTP 200、タスクの状態は `COMPLETED` で、期待する内容（UC-1 なら規程の番号 `POL-002`）を含んでいました。
+
+| ユースケース | HTTP | タスクの状態 | 期待する内容 | 所要時間 |
+| --- | --- | --- | --- | --- |
+| UC-1 | 200 | `COMPLETED` | 含む | 3.25秒 |
+| UC-2 | 200 | `COMPLETED` | 含む | 2.41秒 |
+| UC-3 | 200 | `COMPLETED` | 含む | 1.08秒 |
+
+### 分かったこと
+検証2で作ったカスタムロールだけを付けた SA で、orchestrator から専門エージェントへの A2A 呼び出しは成功します。次の 4-2 で、そのうちエージェント呼び出しの `agent_invoker` だけを外すと失敗するので、A2A の呼び出しに必要なのはこのロールの権限です。
+
+## 4-2 orchestrator のロールを外したときの応答
+### 手順
+orchestrator の SA から `agent_invoker` を外し、反映を待ったあとで、UC-1〜3 を2回ずつ、15秒の間隔で送りました。その後ロールを戻し、UC-1 を15秒おきに送って、期待する内容が返るまでの時間を測りました。
+
+:::details 実行したコマンド
+```bash
+# infra で実行
+terraform apply -var='withheld_roles={orchestrator=["agent_invoker"]}'
+# 約150秒待ってから、shared/expense で実行
+uv run python -m experiments.a04_runtime uc --repeat 2 --pace 15 --label removed
+# 戻す（infra で実行）
+terraform apply
+```
+:::
+
+### 結果
+ロールを外した後の6回の呼び出しは、すべて HTTP 200、タスクの状態は `COMPLETED` でした。期待する内容は含まれず、本文に 403 のエラーを示す文字列が含まれていました。
+
+| ユースケース | HTTP | タスクの状態 | 期待する内容 | 本文の 403 の文字列 |
+| --- | --- | --- | --- | --- |
+| UC-1（2回） | 200 | `COMPLETED` | 含まない | あり |
+| UC-2（2回） | 200 | `COMPLETED` | 含まない | あり |
+| UC-3（2回） | 200 | `COMPLETED` | 含まない | あり |
+
+UC-1 で利用者に返った本文は、次のとおりでした（スタブモデルの返事。URL は置き換えた）。
+
+:::details 利用者に返った本文（抜粋）
+```text
+[stub] {"result": "A2A request failed: HTTP Error 403: Client error '403 Forbidden' for url
+'https://us-central1-aiplatform.googleapis.com/v1beta1/projects/<P>/locations/us-central1/reasoningEngines/<ID>/a2a/message:stream'
+For more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/403"}
+```
+:::
+
+ロールを戻したあと、期待する内容が返るまでには、`apply` の完了から約80秒（22:42:05 から 22:43:25）かかりました。
+
+### 分かったこと
+orchestrator は、専門エージェントの 403 を、利用者への HTTP エラーにはしません。専門エージェントを呼ぶツールの結果が「A2A request failed: HTTP Error 403」という文字列になり、それを使って返事を作ります。利用者が受け取る HTTP のステータスは 200、タスクの状態は `COMPLETED` で、成功に見えます。UC-1〜3 は、どれも専門エージェントを通るので、すべて影響を受けました。
+
+ここで使ったのはスタブモデルで、ツールの結果の文字列をそのまま返事にしています。本物の LLM が、この文字列をどう言い換えて返すかは、確認していません。
+
+## 4-3 3台のトレース
+### 手順
+3台の構成を2通り用意し、同じ UC-1〜3 を送りました。1つ目は、4-1 と 4-2 で使った構成で、Agent Runtime のテレメトリを有効にする環境変数だけを付けています。2つ目は、さらに `opentelemetry-instrumentation-httpx`（httpx にトレースの文脈を渡す計装のパッケージ）を requirements に足してデプロイした構成です。足したのは、ランタイムのログに「telemetry enabled but proceeding without httpx instrumentation, because opentelemetry-instrumentation-httpx has not been installed」という警告が出ていたためです。
+
+トレースは Cloud Trace API で、全ページを読んで一覧しました。どのエージェントのスパンかは、スパンのラベル `cloud.resource_id`（Agent Runtime のリソース）で判別しました。1本のトレースに、複数のリソースのスパンが入っていれば、エージェントをまたいでつながっています。
+
+:::details 実行したコマンド
+```bash
+# requirements に計装のパッケージを足してデプロイする（2本目の記事の deploy.cli の REQUIREMENTS に1行足す）
+#   "opentelemetry-instrumentation-httpx",
+uv run python -m deploy.cli create --role policy_agent -y   # status_agent、orchestrator も同様
+
+# UC-1〜3 を送り、トレースを一覧する（shared/expense で実行）
+uv run python -m experiments.a04_runtime uc --repeat 1 --pace 15 --label prop
+uv run python -m experiments.a04_runtime traces --since 2026-12-06T14:27:46Z
+```
+:::
+
+### 結果
+計装のパッケージがない構成では、3台とも Cloud Trace にトレースを出しました。複数のリソースのスパンが入ったトレースは、1本もありませんでした。
+
+| 構成 | orchestrator のトレース | 専門エージェントのトレース | 複数のリソースにまたがるトレース |
+| --- | --- | --- | --- |
+| 環境変数のみ | 22本（79〜91スパン） | `policy_agent` が7本、`status_agent` が6本（各76スパン） | 0本 |
+| 環境変数と httpx の計装 | UC-1、UC-2、UC-3 が各1本 | orchestrator のトレースに含まれる | 3本（UC-1 が162スパン、UC-2 が162スパン、UC-3 が249スパン） |
+
+環境変数のみの構成では、orchestrator のトレースに `invoke_agent policy_agent` や `invoke_agent status_agent` のスパンがありますが、これは orchestrator のプロセスが専門エージェントを呼ぶクライアント側のスパンです。専門エージェント自身のスパンは、別のトレースにありました。計装を足した構成では、UC-3 のトレース1本に、orchestrator、`policy_agent`、`status_agent` の3つのリソースのスパンが入りました。
+
+ランタイムのログには、3台とも、起動時に `resourcemanager.projects.get` の `PermissionDenied` が出ていました（`telemetry_utils.py` の `_get_project`）。トレースは出続けたので、トレースの出力は止まりませんでした。この権限が必要な理由は、公式ドキュメントでは確認していません。
+
+:::details ランタイムのログ（抜粋。プロジェクト ID は置き換えた）
+```text
+File ".../telemetry_utils.py", line 186, in _get_project
+    return resourcemanager_v3.ProjectsClient().get_project(
+google.api_core.exceptions.PermissionDenied: 403 Permission 'resourcemanager.projects.get'
+denied on resource '//cloudresourcemanager.googleapis.com/projects/<P>' (or it may not exist).
+```
+:::
+
+### 分かったこと
+Agent Runtime の3台は、環境変数でテレメトリを有効にするだけでは、エージェントごとに別のトレースを出します。検証1の手元の結果と同じです。httpx の計装のパッケージを足すと、orchestrator から専門エージェントへの A2A の呼び出しで、トレースの文脈が渡り、1つの問い合わせが1本のトレースになりました。
+
+### 検証前の想定と結果
+| 項目 | 想定 | 結果 |
+| --- | --- | --- |
+| カスタムロールだけで、orchestrator から専門エージェントへの呼び出しが成功するか | 成功する | 成功した |
+| ロールを外した後の、利用者への HTTP ステータスとタスクの状態 | HTTP 200、`COMPLETED` | HTTP 200、`COMPLETED` |
+| 同じとき、期待する内容の有無と、失敗の文字列 | 期待する内容なし、失敗の文字列あり | 期待する内容なし、失敗の文字列あり |
+| 影響を受けるユースケース | UC-1〜3 | UC-1〜3 |
+| 反映の遅れ（外してから最初の失敗まで） | 2分以内 | 測れていない（最初の呼び出しが153秒後で、すでに失敗していた） |
+| テレメトリを有効にした3台のトレース | 出る | 出た |
+| 環境変数のみの構成で、エージェントをまたいだ1本のトレース | 別のトレースになる | 別のトレース |
+| httpx の計装のパッケージを足した構成 | 1本になる | 1本になった |
 
 <br>
 
 # まとめ
-## 確認した項目と、していない項目
-| 確認すること | 状況 |
+## 検証で確認できなかったこと
+次の項目は、この記事では確認していません。
+
+| 項目 | 確認していない理由 |
 | --- | --- |
-| エージェントごとに専用の SA を持たせ、必要最小限のロールだけを付与できるか | SA 3 つ、カスタムロール 3 つ、付与 17 を Terraform で作成した。`aiplatform.user` を分けた。各エージェントの最小権限の集合は未確認（`state_user` に含めたセッションとメモリの権限は、最初の推測のまま） |
-| ロールを外したとき、どう失敗するか | 実施。HTTP 403、反映に約 1〜2 分。利用者に返る応答の分類と、影響を受けるユースケースは未確認（orchestrator をクラウドで動かしていない） |
-| 1 つの問い合わせが複数のエージェントを通っても、1 本のトレースで追えるか | ローカルは実施（計装を足すと 1 本）。クラウドは 1 エージェントのみ実施（API の一覧）。複数エージェントのクラウドでのトレースは未確認 |
-| Cloud Trace の画面での見え方 | 未完了（API の一覧だけで確認した） |
-| Agent Gateway が、このプロジェクトで使えるか | ドキュメントの一部のみ確認（2026 年 6 月に GA）。`gcloud` の一覧は、Network Services API が未有効のため権限エラー。コンソールは未完了 |
+| Cloud Trace のコンソール画面での見え方 | 画面を操作できる環境がなかった。API の一覧で代わりに確認した |
+| Agent Gateway が使えるか | ドキュメントでは[2026年6月22日に GA](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)。`gcloud` で一覧すると、Network Services API が有効でなく権限エラーになった。API の有効化は共有のインフラの範囲なので、行っていない |
+| 本物の LLM が、専門エージェントの 403 をどう返事にするか | 検証4はスタブモデル。LLM の費用がかかるため、実施していない |
+| トレース用のロールを外したときに、トレースが失われるか | 全ページを読む一覧で確認していない |
+| 環境変数なしのデプロイで、トレースが出ないか | 同上 |
+| セッションと記憶を使う経路の最小権限 | 検証対象外（スタブモデルでは通らない経路） |
 
-## 予測と結果
-実行の前に書いた予測のうち、測定した項目は、すべて予測のとおりでした。ただし、確信度が低い項目（反映の遅れの大きさ、トレースの伝播）が含まれます。
-
-| 項目 | 予測 | 結果 |
-| --- | --- | --- |
-| `aiplatform.user` で他のエージェントを呼べるか | 呼べる | 呼べる（権限の一覧で確認） |
-| ロールを外した直後の呼び出し | HTTP 403 | HTTP 403 |
-| 反映の遅れ | 数分以内に観測される | 約 51〜59 秒 |
-| ロールを戻した後 | 戻る | 約 106 秒で戻る |
-| 既定の計装でのトレース | 別のトレース | 別のトレース（6 本） |
-| 計装を足した後のトレース | 1 本 | 1 本（305 スパン） |
-| `cloudtrace.agent` を外した後の応答 | 成功し、トレースが失われる | 成功し、トレースは 0 本 |
+## 自分の理解
+- 既定のロールの `roles/aiplatform.user` は、モデルを呼ぶ権限と、別のエージェントを呼ぶ権限をまとめて持っています。専門エージェントの SA にそのまま付けると、他のエージェントを呼べてしまうので、権限をエージェントごとに分けるには、カスタムロールに分ける必要があります。
+- 呼び出し権限を外すと、HTTP 403 で失敗し、エラー本文に足りない権限の名前が出ます。同じ文面に「or it may not exist」とあるので、エージェントが存在しない場合と区別できません。反映には1分近くかかるので、ロールを変えた直後の結果だけで、権限の有無を判断できません。
+- orchestrator は、専門エージェントの 403 を、利用者への HTTP エラーにしません。利用者には HTTP 200 で、失敗が本文に書かれた返事が届きます。利用者に返るステータスだけを監視していても、権限の欠如には気付けません。
+- エージェントごとに別のプロセスで動かすと、トレースは既定ではエージェントごとに別々になります。手元でも Agent Runtime でも同じでした。1つの問い合わせを1本のトレースで追うには、トレースの文脈を HTTP で渡す計装が要ります。
+- Agent Runtime では、ランタイムのログに `PermissionDenied` が出ていても、トレースは出ていました。ログのエラーが、そのままトレースの欠落を意味するとは限りません。
 
 <br>
 
 # 運用上の考慮点
 測定で確認した項目だけをチェックリストにします。
 
-- [ ] 専門エージェントの SA に、`roles/aiplatform.user` のような「呼び出し」と「モデル利用」をまとめたロールを付けていない。付けると、他のエージェントを呼べてしまう。
-- [ ] ロールを外した後の確認は、少なくとも 2 分待つ。直後に成功しても、権限が残っているとは限らず、反映前のことがある。
-- [ ] 403 が出たときは、足りない権限名の記述（エラー本文）を見る。権限がない場合と、対象が存在しない場合は、文面からは区別できない。
-- [ ] Agent Runtime のデプロイ後に、Cloud Trace にトレースが出ていることを確認する。環境変数 `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true` がないと出ない。
-- [ ] トレース用のロール（`cloudtrace.agent`）が外れても、応答は成功し、トレースだけが失われる。トレースの本数を監視しないと気付けない。
-- [ ] 複数のエージェントを 1 本のトレースで追うには、トレースの文脈を HTTP で渡す計装が要る。自分の構成で、トレース ID がつながることを確認する。ローカルの A2A 構成では、既定のままではつながらなかった。
-- [ ] 専門エージェントがメタデータの `user_id` を信じる構成は、呼び出し元が認証済みの orchestrator だけであることが前提になる（2 本目の結果）。この前提は、呼び出し元の認証とエージェント単位の権限で成り立たせる。
+- [ ] 専門エージェントの SA に、`roles/aiplatform.user` のように、モデルの呼び出しとエージェントの呼び出しをまとめたロールを付けていない。付けると、他のエージェントを呼べてしまう。
+- [ ] ロールを変えたあとの確認は、少なくとも2分待つ。直後に成功しても、変更が反映される前のことがある。
+- [ ] 403 が出たときは、エラー本文の足りない権限名を見る。権限がない場合と、対象が存在しない場合は、文面からは区別できない。
+- [ ] orchestrator が専門エージェントの失敗を返事の本文に書く構成では、利用者に返る HTTP ステータスだけで障害を検知できない。専門エージェントへの呼び出しの失敗を、別に監視する。
+- [ ] 複数のエージェントを1本のトレースで追うには、トレースの文脈を渡す計装（httpx の計装のパッケージなど）を足し、自分の構成で、1本につながることを確認する。環境変数でテレメトリを有効にしただけでは、エージェントごとに別のトレースだった。
+- [ ] Cloud Trace API でトレースを一覧するときは、`nextPageToken` がなくなるまで全ページを読む。空のページが返ることがある。
+- [ ] 専門エージェントがメタデータの `user_id` を信じる構成は、呼び出し元が認証済みの orchestrator だけであることが前提になる（2本目の結果）。この前提は、呼び出し元の認証とエージェント単位の権限で成り立たせる。
 
 連載全体のチェックリストは、残りの記事の結果が揃ってから、ここに統合します。
 
 <br>
 
 # おわりに
-権限の分離は、エージェントごとの SA を作るだけでは終わらず、まとまった既定のロールを分ける作業が要ることが分かりました。トレースは、既定のままでは 1 本につながらず、クラウドでは有効化の手順と、ロールの欠落に気付く仕組みが要ります。
+権限の分離は、エージェントごとに SA を作るだけでは終わらず、既定のロールがまとめて持つ権限を分ける作業が要ることが分かりました。ロールを外したときの失敗は、利用者に返る応答では成功に見えます。トレースは、既定ではエージェントごとに別々で、トレースの文脈を渡す計装を足すと、1本につながりました。
 
-次の確認として、orchestrator と専門エージェントの 3 つを Agent Runtime に出し、利用者に返る応答の分類と、クラウドでの 1 本のトレースを確かめる予定です。確認できたら、この記事に追記します。
+本物の LLM での専門エージェントの失敗の返され方と、コンソール画面での確認は、まだ行っていません。
