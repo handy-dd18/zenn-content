@@ -3,7 +3,7 @@ title: "ADKのエージェントの会話履歴と記憶の挙動について実
 emoji: "🧠"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "vertexai", "firestore", "ai"]
-published: false
+published: true
 ---
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でエージェントを作って学ぶ中でエージェントが会話の内容をどこに保存し、再起動したあとに何が残るのかを、実際に検証して確認しました。
