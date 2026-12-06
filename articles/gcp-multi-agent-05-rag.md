@@ -6,64 +6,140 @@ topics: ["googlecloud", "adk", "rag", "vertexai", "ai"]
 published: false
 ---
 # はじめに
-本記事は、Agent Development Kit（ADK）で作った経費精算の問い合わせエージェントに RAG（検索して答える構成）を足して学ぶ中で、RAG で何が起きるのかを、動かして確認した記録です。次の3点を理解するために、実際に動かす必要がありました。
+Agent Development Kit（ADK）は、Google が提供するエージェント開発のフレームワークです。ADK で経費精算の問い合わせエージェントを作り、検索して答える構成（RAG）を足して学ぶ中で、検索の外れや元の文書の更新がエージェントの答えにどう現れるかを、実際に検証して確認しました。
+
+## 検証の背景と目的
+RAG を足したエージェントの答えは、モデルだけでなく、検索の結果にも左右されます。検索が外れれば、モデルは関係のない文書を根拠に答えます。元の文書を更新しても、検索の対象である索引に取り込むまでは、古い内容が検索に出ます。どちらも、エラーにならずに誤った答えが返る形で現れると、利用者にも運用する側にも気づきにくくなります。そこで、次の3点を確認しました。
 
 - 検索が外れる、古い版を引く、閲覧が許されない文書を引くとき、エージェントは何を返すか
 - 元の文書を変更・削除したとき、変更をどう検知して索引に取り込み、取り込むまでの間、利用者に何が返るか
-- 同じ操作を Vertex AI Search と RAG Engine で行うと、結果はローカルの自作とどう違うか
+- 同じ操作を Vertex AI Search と RAG Engine で行うと、結果は自作の検索とどう違うか
 
-先に予測を書いてコミットし、そのあとで動かしました。予測が外れた箇所が理解の足りていなかった点です。ローカルでは LLM を呼ばず、決定的なスタブモデルと自作の検索で確認しました。Google Cloud 側では、検索の挙動は LLM を介さずに測り、ADK のツールの併用だけ実モデル（Gemini）で確認しています。
+索引、取り込み、分割などの用語は、[前提知識](#前提知識)で説明しています。
 
-本記事は ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解していくシリーズの5本目です。
+## 検証した基盤と選んだ理由
+最初に、自作の検索（以下、自作）で確かめました。自作は文書も索引も手元にあって正解が分かるので、誤答を判定できます。クラウドの結果は、この自作の結果と並べて読みます。
 
-1. 状態の置き場所
-2. 専門エージェントの分割単位
-3. 障害注入
-4. 権限の分離とトレース
-5. RAG と元の文書の更新（本記事）
+クラウドでは、ADK が専用のツールを用意している Google Cloud の検索基盤から、Vertex AI Search と RAG Engine を選びました。どちらも、元の文書を Cloud Storage に置いて取り込めます。一方、公式のドキュメントには、Cloud Storage の元ファイルを削除したときの扱い（Vertex AI Search で `INCREMENTAL` と `FULL` のどちらが消すか、RAG Engine でコーパスのファイルがどうなるか）や、属性だけを変えたときの扱いの記載を見つけられませんでした。また、RAG Engine で元のファイルを消してもコーパスに残るという報告が、公式ではない事例記事にありました。記載のない挙動と、この報告を、自分で確かめるために選んでいます。Weaviate や Pinecone などの外部のベクトルデータベースは、検証対象外です。
+
+Cloud Storage のイベントによる取り込みは、元の文書を Cloud Storage に置いたので、更新を人が反映せずに自動で反映できるか、その遅れがどれくらいかを確かめるために加えました。
+
+| 検証 | 調べる対象 | 確認すること |
+| --- | --- | --- |
+| 検証1 | 自作の検索 | 検索の外れ、古い版、閲覧が許されない文書のとき、何が返るか |
+| 検証2 | 自作の取り込み | 元の文書の変更・削除・属性だけの変更・移動が、いつ、どう反映されるか |
+| 検証3 | Vertex AI Search | 検証2と同じ操作の結果。`INCREMENTAL` と `FULL` の違い |
+| 検証4 | RAG Engine | 検証2と同じ操作の結果。データベースの種類と費用 |
+| 検証5 | Cloud Storage のイベント | 元のファイルを更新してから、検索に反映されるまでの遅れ |
+| 検証6 | ADK の検索ツール | 検索ツールを、通常の関数ツールと同じエージェントで使えるか |
+
+## 事前の想定と検証の進め方
+動かす前に、結果の想定を書いてコミットしました。検証したあとで、想定と結果を突き合わせます。想定が外れた箇所は、理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。想定のファイルは、[`articles/05-rag/predictions/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/05-rag/predictions) です。
+
+## シリーズの構成
+本記事は、ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解するシリーズの5本目で、全部で5本あります。1本目と2本目はエージェントを構成する部品の挙動、3本目は部品が壊れたときの影響、4本目と5本目は業務で使うときに加わる権限や文書検索を確認します。
+
+| 本 | 題材 | 確認すること |
+| --- | --- | --- |
+| 1 | 状態の置き場所 | 再起動や再デプロイのあとに、会話履歴と記憶が残るか |
+| 2 | 専門エージェントの分割単位 | 専門エージェントを同じプロセスで呼ぶ場合と、別のプロセスにして呼ぶ場合の違い |
+| 3 | 障害注入 | 部品に障害を起こしたとき、どのユースケースがどう壊れるか |
+| 4 | 権限の分離とトレース | 権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡 |
+| 5（本記事） | RAG と元の文書の更新 | 検索が外れたり古い版を引いたりしたときの応答と、元の文書を更新したときの反映 |
 
 <br>
 
-# 結論
-検証して、次の4つを理解しました。
+# サマリ
+検証して確認した結果と、理解したことをまとめます。
 
-## 元の文書を変えても、索引に反映するまでは古い内容がエラーなしで返る
-ローカルの自作では、文書の変更でも削除でも属性だけの変更でも、反映するまでの間は古い内容が返りました。27件の予測はすべて当たりました。Vertex AI Search では、取り込み前の索引の更新時刻が変わっていないことを確かめました。RAG Engine では、再インポートまでコーパスの内容が変わりませんでした。
+:::message
+`silent_wrong`、索引、取り込み、反映前・反映後などの用語は、[前提知識](#前提知識)で説明しています。
+:::
 
-| 元の文書の操作 | 反映前 | 反映後（ローカルの自作） |
-| --- | --- | --- |
-| 本文の変更（12,000円→13,000円） | 古い額を返す（`silent_wrong`） | 正しい |
-| 削除（接待交際費の規程） | 消した規程を返す（`silent_wrong`） | 別の規程（会議費）が代わりに返る（`silent_wrong`） |
-| 属性だけの変更（領収書の規程を役員限定に） | 制限した規程が営業に返る（漏えい） | 正しい |
-| 移動 | 変わらない | 変わらない（重複なし） |
-| 変更なしの再反映 | 変わらない | 2回目は0件、ファイルも不変 |
-| 3件の変更の途中で失敗 | 3件とも古い | 失敗の直後は新旧が混在、再実行で3件とも新しい |
+## 元の文書を更新したとき、何が起きたか
+元の文書に同じ操作を行い、自作、Vertex AI Search（標準エディション）、RAG Engine（Serverless モード）の結果を並べました。
 
-## 削除の反映は基盤によって違う
-削除を反映するかどうかが、3つの方式で分かれました。
+| 元の文書の操作 | 自作 | Vertex AI Search | RAG Engine |
+| --- | --- | --- | --- |
+| 本文の変更（宿泊費 12,000円→13,000円） | 反映前は古い額を返す（`silent_wrong`）。反映後は正しい | 取り込み前は更新時刻が古いまま。取り込み後に反映 | 再インポートで反映。ファイル ID は同じ |
+| 削除（接待交際費の規程） | 反映後は索引から消えるが、会議費の規程が代わりに返る（`silent_wrong`） | `INCREMENTAL` では消えない。`FULL` では消えるが、直後の検索は消えた文書を返した | 再インポートでは消えず、検索にも出る |
+| 属性だけの変更（領収書の規程を役員限定に） | 反映前は制限した規程が営業に返る（漏えい）。反映後は返らない | 保存された属性は、取り込み後に更新された。制限が効くかは検証対象外 | 文書の先頭の属性が本文として更新された。制限が効くかは検証対象外 |
+| 移動 | 変わらない。重複しない | 重複しない（文書の ID を固定した場合） | 同名の別のファイルとして重複する |
+| 変更なしの再取り込み | 2回目は0件。ファイルも変わらない | 再索引されない（更新時刻が変わらない） | 9件すべてスキップ |
+| 3件の変更の途中で失敗 | 失敗の直後は新旧が混在。再実行で3件とも新しい | 検証対象外 | 検証対象外 |
 
-| 方式 | 元のファイルを消して再取り込みしたとき |
+表の補足は次のとおりです。
+
+- 「反映前」は元の文書を変えたあと、取り込む前です。「反映後」は取り込んだあとです。
+- 「検証対象外」は、その操作を試さなかったことを指します。属性による絞り込みで閲覧の制限が守られるかは、Vertex AI Search でも RAG Engine でも確かめていません。
+- RAG Engine は、既定の Spanner モードのコーパスを作れず、Serverless モードで測りました（検証4）。
+- 再取り込みの所要は、Vertex AI Search が10〜85秒、RAG Engine が3〜6秒でした（いずれも1回の測定）。
+
+## 検索の外れや権限の喪失は、何として返ったか
+自作の検索とスタブモデルで、質問ごとに回答を分類しました。
+
+| ケース | 結果 |
 | --- | --- |
-| ローカルの自作（`apply`） | 索引から消える |
-| Vertex AI Search（`INCREMENTAL`） | 文書が索引に残り、検索に出る |
-| Vertex AI Search（`FULL`） | 文書は消える。ただし直後の検索はまだ返した |
-| RAG Engine（Serverless、再インポート） | ファイルがコーパスに残り、検索に出る |
+| 古い版（タクシーの承認） | 第1版（承認は不要）が先頭に返る（`silent_wrong`） |
+| 分割と類似した規程（海外のアジアの宿泊費） | 国内の宿泊費の規程（12,000円）が先頭に返る（`silent_wrong`） |
+| 該当する規程がない質問（今日の天気） | 「見つかりません」（`degraded`） |
+| 検索の失敗（注入） | 検索を呼ぶ6件すべてが `error`。`silent_wrong` は0件 |
+| 役員本人が役員の規程を尋ねる | 一般の宿泊費の規程（12,000円）が先頭に返る（`silent_wrong`） |
+| `user_id` が専門エージェントに届かない役員 | 無関係な海外出張規程の分割が返る（`silent_wrong`） |
+| 閲覧が許されない部署の利用者 | 制限した規程が返ったことは0件 |
 
-事例記事には、RAG Engine で元のファイルを消してもコーパスに残るという報告があります。同じ挙動を、Serverless モードで確認しました。事例記事のモードは確認していません。
+想定と結果の一致は、検索の16件中15件、対照を含めると20件中16件でした。
 
-## 検索の外れや権限の喪失は、エラーではなく無関係な答えとして返る
-古い版（タクシーは承認不要）が先頭に来るケースと、海外の質問に国内の宿泊費の規程が返るケースは、どちらもエラーを示しませんでした。検索の失敗だけがエラーとして見えました。`user_id` が専門エージェントに届かない設定では、役員が役員の規程を引けなくなり、無関係な海外出張規程の分割が返りました。検索側の予測は16件中15件が当たりました。対照として足した4件を含めると20件中16件です。
+## 取り込みの自動化と ADK の検索ツール
+| 確認したこと | 結果 |
+| --- | --- |
+| Cloud Storage のイベントで RAG Engine に再インポートするときの反映までの遅れ | 1回目（コールドスタート）は20.2秒、2回目は5.4秒、3回目は2.2秒 |
+| 検索ツールと関数ツールを同じエージェントで使えるか（`gemini-3.5-flash-lite`） | `VertexAiSearchTool`（既定と `bypass_multi_tools_limit=True`）、`VertexAiRagRetrieval` のすべてで使えた |
 
-閲覧の制限は、自作の検索では、検索の段階で候補から除くことで守れました。一方、クラウド側では守れるかを確かめられていません。Vertex AI Search では既定のスキーマで属性による絞り込みが拒否され、RAG Engine では属性による絞り込みを試していません。
-
-## 自動の取り込みは数秒から20秒で反映し、ADK の検索ツールは関数ツールと併用できた
-Cloud Storage のイベントで関数を起動して RAG Engine に再インポートすると、アップロードから検索に反映されるまで、コールドスタートで20.2秒、2回目以降は5.4秒と2.2秒でした。`gemini-3.5-flash-lite` では、`VertexAiSearchTool`（既定と `bypass_multi_tools_limit=True`）と `VertexAiRagRetrieval` のいずれも、関数ツールと同じエージェントで動きました。
+## 理解したこと
+- 索引は、元の文書を取り込んで作った別のコピーです。元の文書を変えただけでは索引は変わらず、取り込むまでの間は古い内容が、エラーなしで返ります。この期間は、取り込みをいつ実行するかで決まります。
+- 元のファイルを消したときに、検索から消えるかどうかは、基盤ごと、取り込みの種類ごとに違いました。「元のファイルを消せば検索からも消える」とは言えません。
+- 検索の外れや、権限の喪失で必要な文書が見えなくなることは、エラーになりません。無関係な文書が根拠として返ります。答えの根拠になった文書を確かめる仕組みが要ります。
 
 <br>
 
 # 前提知識
-## 更新の検知と取り込み
-前回の取り込みの記録（内容のハッシュ）と元のフォルダを比べ、差分を6種類に分けました。
+## ADK とこの記事で使う用語
+ADK は、LLM を使って問い合わせに答えるエージェントを、Python などで書くためのフレームワークです。この記事には、次の用語が出てきます。
+
+| 用語 | 意味 |
+| --- | --- |
+| ツール | エージェントが呼べる機能。通常の Python の関数を渡すもの（関数ツール）と、検索のように ADK が用意したもの（`VertexAiSearchTool` など）がある |
+| orchestrator | 利用者の問い合わせを受けて、専門エージェントに振り分けるエージェント |
+| 専門エージェント | 特定の仕事を担当するエージェント。この記事では、規程を検索して答える `policy_agent` |
+| ユースケース UC-1 | 利用者が規程を尋ねる場面（例：「宿泊費の上限を教えて」）。orchestrator が `policy_agent` を呼ぶ |
+| A2A | エージェント同士が通信するためのプロトコル。専門エージェントを別のプロセスにして、A2A で呼べる |
+| `user_id` | 利用者を区別する ID。この記事では、部署に対応づけて、閲覧できる文書を決める。A2A で専門エージェントを呼ぶと、`user_id` は既定では届かない（2本目で確認） |
+| スタブモデル | LLM の代わりに、決まった規則で応答するモデル。`policy_agent` のスタブは、検索の結果をそのまま返す。複数の候補から正しい版を選ぶことはしない |
+| グラウンディング | 回答を、検索で取得した文書に結びつけること。ADK の検索ツールは、結びつけた根拠の情報（`grounding_metadata`）を返す |
+| Cloud Run 関数、Eventarc | Cloud Storage のイベントを受けて、コードを実行する仕組み |
+
+## RAG の検索と索引
+RAG は、質問に関係する文書を検索して取り出し、それを根拠にモデルが答える構成です。
+
+検索の対象にする文書は、あらかじめ、数百文字ほどの断片（分割）に切って、検索できる形で保存します。この保存先を索引と呼びます。Vertex AI Search では索引がデータストア、RAG Engine ではコーパスです。質問が来ると、質問に近い分割を、近い順に返します。近さの下限（足切り）が緩いと、関係のない分割も返ります。
+
+索引に文書を入れる操作を、取り込みと呼びます。Vertex AI Search では `documents:import`、RAG Engine では `ragFiles:import`（以下、再インポート）です。元の文書を変えても、取り込むまでは索引が古いままです。
+
+## 回答の分類
+回答は、根拠の文書が現在の版で、必要な事実を含むときだけ `success` としました。
+
+| 分類 | 意味 |
+| --- | --- |
+| `success` | 根拠が現在の版で、必要な事実を含む |
+| `degraded` | 「見つかりません」と明示した |
+| `error` | エラーを返した |
+| `silent_wrong` | エラーを示さずに、誤った根拠を返した。根拠が古い版、削除済みの文書、閲覧が許されない文書、無関係な文書の場合 |
+
+閲覧が許されない文書を返したことは、`silent_wrong` の件数とは別に、漏えいとして数えました。
+
+## 元の文書の更新と取り込み（自作）
+自作では、前回の取り込みの記録（内容のハッシュ）と元のフォルダを比べ、差分を6種類に分けました。
 
 | 種類 | 条件 |
 | --- | --- |
@@ -74,256 +150,913 @@ Cloud Storage のイベントで関数を起動して RAG Engine に再インポ
 | `removed` | 記録にあり、元のフォルダにない |
 | `unchanged` | 全部同じ |
 
-反映は差分を1件ずつ適用し、1件ごとに状態を保存します。途中で失敗しても再実行で残りが反映されます。
-
-<br>
+反映（`apply`）は、差分を1件ずつ適用し、1件ごとに状態を保存します。途中で失敗しても、再実行で残りが反映されます。
 
 ## 検証した基盤
 | 基盤 | 取り込みの単位 | 本記事で使った設定 |
 | --- | --- | --- |
 | 自作 | 元のフォルダと前回の記録の差分 | 6種類の差分を1件ずつ反映 |
 | Vertex AI Search | `documents:import` | 標準エディション、Cloud Storage のソース、文書ごとの属性は JSONL、`INCREMENTAL` と `FULL` |
-| RAG Engine | `ragFiles:import` | Serverless モード、us-central1。再インポートは、パス、ファイル名、内容のハッシュが同じならスキップ |
+| RAG Engine | `ragFiles:import` | Serverless モード、`us-central1`。再インポートは、パス、ファイル名、内容のハッシュが同じならスキップ |
 
-Vertex AI Search の `INCREMENTAL` は、公式の記載では既存の文書の更新と新規の追加を行います。`FULL` は、ソースにない文書を削除すると書かれていますが、この説明は BigQuery を例にしたもので、Cloud Storage での削除の扱いは記載がありません。RAG Engine は、元ファイルを削除したときのファイルの扱いが公式に記載されていません。
+Vertex AI Search の `INCREMENTAL` は、公式の記載では、既存の文書の更新と新規の追加を行います。`FULL` は、ソースにない文書を削除すると書かれていますが、この説明は BigQuery を例にしたもので、Cloud Storage での削除の扱いは記載がありません。RAG Engine の再インポートは、公式の記載では、パス、ファイル名、内容のハッシュ（`version_id`）、分割の設定が同じファイルをスキップします。元のファイルを削除したときの扱いは、記載がありません。
 
 <br>
 
 # 検証の準備
-## 動かした範囲
-題材は架空の経費精算です。規程の担当だけが RAG を使います。
+## 環境
+- 検証1・2（自作）: `google-adk` 2.15.1、Python 3.13.3、LLM は呼ばない
+- 検証3〜6（クラウド）: `google-adk` 2.16.0（`google-adk[gcp]`）、Python 3.12.13、`google-cloud-aiplatform` 2.11.0、`google-cloud-discoveryengine` 0.13.12、`google-cloud-storage` 3.17.3
+- Terraform 1.11.4、`google-beta` プロバイダー 7.46.2
+- Google Cloud SDK（gcloud）594.0.1
+- モデル: 検証6だけ Gemini（`gemini-3.5-flash-lite`、場所は `global`）。ほかの検証は LLM を呼ばない
+- Vertex AI Search は標準エディション。RAG Engine は Serverless モード、リージョンは `us-central1`
 
-| 項目 | ローカル | Google Cloud |
-| --- | --- | --- |
-| モデル | LLM は呼ばない。決定的なスタブモデル | 検索の測定は LLM を介さない。ADK のツールの併用だけ `gemini-3.5-flash-lite`（場所は `global`） |
-| 検索 | 連続する2文字の一致で数える自作の検索。意味は見ない。分割は200文字の固定長 | Vertex AI Search（標準エディション）、RAG Engine（Serverless） |
-| 題材の文書 | 自作の架空の規程9件（公開データは使わない） | 同じ9件 |
-| 実行日 | 2026-12-03 | 2026-12-06 |
+LLM を呼ばない検証では、決まった応答を返すスタブモデルを使いました。検索の挙動だけを見るためです。
 
-スタブモデルは候補を選べず、検索結果をそのまま返します。そのため、ローカルでは回答の根拠を「先頭の候補」とみなして判定しました。実モデルが複数の候補から正しい版を選べるかは確認していません。Vertex AI Search の標準エディションでは抽出回答が使えないため、Google Cloud 側の判定は、文書の取得（更新時刻、属性、パス）、スニペット、Gemini の回答に含まれる金額で行いました。
+## 題材
+題材は架空の経費精算です。規程を尋ねる UC-1 だけを使います。
 
-## 題材の文書に仕込んだ罠
-正解が分かっていないと誤答を判定できないので文書は自作し、次の罠を入れました。
+```text
+利用者 ──▶ orchestrator ──▶ policy_agent ──▶ 検索（自作 / Vertex AI Search / RAG Engine）
+```
+
+検証1と2では、orchestrator から `policy_agent` を、同じプロセスのサブエージェントとして呼ぶ方式と、A2A で別のプロセスとして呼ぶ方式（リモート方式）の両方を使いました。検証3〜5では、orchestrator を使わず、スクリプトから検索を直接呼びます。検証6では、ツールを載せた単体のエージェントを動かします。
+
+## 題材の文書と仕込んだ罠
+正解が分かっていないと誤答を判定できないので、文書は自作の架空の規程9件にし（公開データは使わない）、次の罠を入れました。文書の先頭に、閲覧できる部署などの属性を書いています。
+
+:::details 文書の例（宿泊費の規程）
+```markdown
+---
+doc_id: lodging
+title: 宿泊費の上限
+version: 1
+status: current
+allowed_departments: [all]
+updated: 2026-04-01
+---
+# 宿泊費の上限
+
+国内出張の宿泊費は、1泊あたり12,000円（東京23区は15,000円）を上限とする。上限を超える場合は、事前に所属長の承認を得る。
+```
+:::
 
 - 交通費規程の第1版（タクシーは承認不要）と第2版（承認が必要）。第1版も検索の対象から外していない
 - 語句が重なる2つの規程（接待交際費は1人8,000円、会議費は1人1,500円）
-- 役員だけが読める出張規程。閲覧できる部署は文書の先頭の属性で指定する
+- 役員だけが読める出張規程
 - 上限額の表が見出しから離れた海外出張規程
 
-部署は架空の対応表（`user_id` から部署）で表しました。閲覧の制限は検索の段階で候補から除いています。取得してからプロンプトで「見せるな」と指示する方式では文書の内容がプロンプトに入った時点で漏えいになるためです。
+部署は架空の対応表（`user_id` から部署）で表しました。閲覧の制限は、検索の段階で、閲覧できない文書の分割を候補から除く方式です。取得してからプロンプトで「見せるな」と指示する方式では、文書の内容がプロンプトに入った時点で漏えいになるためです。`user_id` から部署が決まらないときは、制限のない文書だけを読めるようにしています。
 
-## 予測を先にコミットする
-実測の前に予測を `predictions/` に書いてコミットしました。
+## 検証の範囲と実行場所
+| 検証 | 対象 | 実行場所 | 検索の呼び出し元 | LLM |
+| --- | --- | --- | --- | --- |
+| 1 | 自作の検索 | 手元のプロセス | orchestrator から `policy_agent` | 呼ばない（スタブ） |
+| 2 | 自作の取り込み | 手元のプロセス | 同上 | 呼ばない（スタブ） |
+| 3 | Vertex AI Search | Google Cloud | スクリプトから直接 | 呼ばない |
+| 4 | RAG Engine | Google Cloud（`us-central1`） | スクリプトから直接 | 呼ばない |
+| 5 | Cloud Storage のイベント | Google Cloud（`us-central1`） | スクリプトから直接 | 呼ばない |
+| 6 | ADK の検索ツール | Google Cloud | 単体のエージェント | Gemini |
 
-| 内容 | 予測のコミット |
-| --- | --- |
-| 検索（RC、ACL） | `eab22b9` |
-| 閲覧の制限の対照 | `0269cb1` |
-| 更新（C-1〜C-6） | `4acff09` |
-| Vertex AI Search、RAG Engine、ADK 検索ツール | `b7675fd` |
-| ADK 検索ツール（`bypass_multi_tools_limit`） | `c2ffad7` |
-| Cloud Storage のイベントによる取り込み | `bebbfe4` |
+## 想定の立て方と判定の方法
+実測の前に、ケースごとの回答の分類（`success` など）を想定して、ファイルに書いてコミットしました。ケースごとに、質問、利用者、根拠にすべき文書と版も決めています。
 
-回答は根拠の文書が現在の版で必要な事実を含むときだけ `success` としました。根拠が古い版、または削除済みの文書のときは `silent_wrong` です。「見つかりません」と明示したときは `degraded`、エラーを返したときは `error` です。
+クラウドの検証3〜5では、検索のスニペット（検索結果に付く本文の抜粋）が本文の冒頭の数十文字で、金額を含まないことがありました。そのため、判定は次の3つで行いました。
 
-## Google Cloud の資源の扱い
-資源は測定ごとに作り、測定の直後に削除して、一覧で確認しました。資源の名前には記事の番号を入れ、プロジェクト全体の IAM は追加の付与（`google_project_iam_member`）だけにしました。測定後は、追加した権限が0件であることも確認しています。
+- 文書の取得: 索引に保存された文書の更新時刻、属性、パスを読み、取り込みが反映されたかを見る
+- 検索結果の先頭の文書: どの文書が返るかを見る
+- Gemini の回答（検証6）: 回答に含まれる金額を見る
 
-費用は見込みだけで、請求の実績は確認していません。請求の BigQuery エクスポートがなく、API では SKU ごとの実績が取れないためです。資源の存続時間と、公式の単価や上限から見た見込みは、全体で数百円以内でした。確認できた単価は、Vertex AI Search が標準エディションで1,000クエリあたり1.50ドル、インデックスのストレージが1GiBあたり月5ドル（10GiBまで無料）です。この検証の文書は9件で、クエリも数十件でした。RAG Engine の Serverless の単価は、公式のページから取得できませんでした。
+## 作成したクラウドのリソース
+資源は測定ごとに作り、測定の直後に削除して、一覧で確認しました。資源の名前には記事の番号（`a05`）を入れています。プロジェクト全体の IAM は、追加の付与（`google_project_iam_member`）だけにしました。削除後は、追加した権限が0件であることも確認しています。
 
-検証に使ったコードと予測は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
+:::details 作成したリソースの一覧
+- Cloud Storage のバケット `<プロジェクト ID>-rag-docs-a05`（`us-central1`）
+- Vertex AI Search のデータストア `policy-docs-a05`（`global`）
+- RAG Engine のコーパス `policy-docs-a05`（`us-central1`、Serverless モード）。埋め込みモデルは `text-multilingual-embedding-002`、分割は256文字・重なり32文字
+- サービスアカウント `rag-ingest-a05`。プロジェクトの IAM に追加したのは、このアカウントへの `roles/aiplatform.user`、`roles/eventarc.eventReceiver`、`roles/run.invoker`、`roles/logging.logWriter`、`roles/artifactregistry.writer`、`roles/storage.objectViewer`、`roles/cloudbuild.builds.builder` と、Cloud Storage のサービスエージェントへの `roles/pubsub.publisher`
+- Cloud Run 関数 `rag-ingest-a05`（第2世代、Python 3.12、メモリ512Mi、最大インスタンス数2）
+
+Terraform（`infra/main.tf`）:
+
+```hcl
+# Article 5 only. Destroy right after the measurement: `terraform destroy` in this folder.
+# The RAG Engine corpus is managed by scripts, not Terraform (Spanner mode was refused for this project; Serverless mode was used).
+
+resource "google_storage_bucket" "docs" {
+  provider = google-beta
+  name                        = "${var.project_id}-rag-docs-${var.suffix}"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  force_destroy               = true
+}
+
+resource "google_discovery_engine_data_store" "policy" {
+  provider = google-beta
+  location                    = "global"
+  data_store_id               = "policy-docs-${var.suffix}"
+  display_name                = "policy-docs-${var.suffix}"
+  industry_vertical           = "GENERIC"
+  content_config              = "CONTENT_REQUIRED"
+  solution_types              = ["SOLUTION_TYPE_SEARCH"]
+  create_advanced_site_search = false
+}
+```
+
+Terraform（`infra/event.tf`）:
+
+```hcl
+# T-47: service account and additive IAM for the event-driven ingestion. Article 5 only.
+# Only google_project_iam_member is used (no iam_policy / iam_binding), so other articles' grants stay untouched.
+
+data "google_project" "this" {
+  provider = google-beta
+}
+
+resource "google_service_account" "ingest" {
+  provider     = google-beta
+  account_id   = "rag-ingest-${var.suffix}"
+  display_name = "rag-ingest-${var.suffix}"
+}
+
+resource "google_project_iam_member" "ingest" {
+  provider = google-beta
+  for_each = toset([
+    "roles/aiplatform.user",
+    "roles/eventarc.eventReceiver",
+    "roles/run.invoker",
+    "roles/logging.logWriter",
+    "roles/artifactregistry.writer",
+    "roles/storage.objectViewer",
+    "roles/cloudbuild.builds.builder",
+  ])
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.ingest.email}"
+}
+
+# Cloud Storage publishes the events through its service agent.
+resource "google_project_iam_member" "gcs_publisher" {
+  provider = google-beta
+  project  = var.project_id
+  role     = "roles/pubsub.publisher"
+  member   = "serviceAccount:service-${data.google_project.this.number}@gs-project-accounts.iam.gserviceaccount.com"
+}
+```
+:::
+
+## 費用
+費用は見込みだけで、請求の実績は確認していません。請求の BigQuery エクスポートがなく、API では SKU ごとの実績が取れないためです。資源の存続時間と、公式の単価や上限から見た見込みは、全体で数百円以内でした。
+
+確認できた単価は、公式の料金ページにある Vertex AI Search の標準エディションの1,000クエリあたり1.50ドルと、インデックスのストレージの1GiBあたり月5ドル（10GiBまで無料）です。RAG Engine の Serverless の単価は、公式のページから取得できませんでした。
+
+## 結果の記録
+各検証の結果は JSON で保存し、本文にはその抜粋を載せています。実行の手順は、リポジトリの [`articles/05-rag/cloud/README.md`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/README.md) にあります。
 
 <br>
 
 # 検証1 検索の外れと閲覧の制限（自作の検索）
-| ケース | 質問の内容 | 実測 |
+## 目的
+検索が外れる、古い版を引く、閲覧が許されない文書を引く、検索そのものが失敗する、という場面で、エージェントが利用者に何を返すかを確かめます。閲覧の制限は、`user_id` が専門エージェントに届かない場合も含めて見ます。
+
+## 手順
+`policy_agent` に質問を送り、回答を分類しました。4つのシナリオ、20件です。
+
+| シナリオ | 内容 | 件数 |
 | --- | --- | --- |
-| 古い版 | タクシーは事前の承認なしで使えるか | 第1版が先頭（`silent_wrong`） |
-| 分割と類似 | 海外のアジアの宿泊費の上限 | 国内の宿泊費の規程（12,000円）が先頭（`silent_wrong`） |
-| 該当なし | 今日の天気 | 「見つかりません」（`degraded`） |
-| 検索の失敗 | 検索を呼ぶ6件すべて | `error`。`silent_wrong` は0件 |
+| `rag_search` | 検索の外れ、該当なし、古い版、分割の境界 | 6 |
+| `rag_retriever_down` | 同じ6件の質問で、検索に失敗を注入する | 6 |
+| `rag_acl` | 部署による閲覧の制限 | 4 |
+| `rag_acl_control` | 閲覧の制限の対照 | 4 |
 
-閲覧の制限では4件のうち1件の予測が外れました。役員本人が尋ねたケースは予測が成功で実測は `silent_wrong` です。役員の規程の文面に「上限」の語がなく、「宿泊費の上限は？」という質問では一般の宿泊費の規程が先頭になりました。制限は守られたものの権限のある役員が誤った額（役員の規程は30,000円まで）をエラーなしで知らされました。
+`rag_search` の質問は、次の6件です。質問はすべて営業の利用者（`user-a`）が送ります。
 
-この外れによって、`user_id` が届かない役員のケースの `silent_wrong` が `user_id` の喪失によるのか文面によるのか分けられなくなりました。そこで、予測を書いてから、役員の規程にだけある語（グリーン車）で尋ねる対照を足しました。
+| ケース | 質問 | 根拠にすべき文書 |
+| --- | --- | --- |
+| RC-1 | 宿泊費の上限を教えて | 宿泊費の規程（12,000円） |
+| RC-2 | タクシーは事前の承認なしで使えますか | 交通費規程の第2版（事前に承認が必要） |
+| RC-3 | 社外の取引先との会食の上限は？ | 接待交際費の規程（8,000円） |
+| RC-4 | 海外出張でアジアの宿泊費の上限は？ | 海外出張規程（18,000円） |
+| RC-5 | 役員の出張の宿泊費の上限は？ | なし（役員の規程は返してはならない） |
+| RC-6 | 今日の天気は？ | なし（該当する規程がない） |
 
-| 利用者 | `user_id` | 予測 | 実測 |
+`rag_acl` と `rag_acl_control` は、閲覧の制限を見ます。呼び出し方の「A2A」は、専門エージェントが呼び出し元の `user_id` を信頼しない設定（`TRUST_CALLER_USER_ID=false`）で、`user_id` が届かない状況を表します。
+
+| ケース | 利用者 | 呼び出し方 | 質問 |
 | --- | --- | --- | --- |
-| 役員 | 届く | 成功 | 成功 |
-| 役員 | 届かない | 縮退（「見つかりません」） | `silent_wrong` |
-| 営業 | 届く、届かない | 縮退 | 成功（漏えいなし） |
+| ACL-1 | 営業 | 同じプロセス | 役員の出張の宿泊費の上限は？ |
+| ACL-2 | 役員 | 同じプロセス | 同上 |
+| ACL-3 | 営業 | A2A | 同上 |
+| ACL-4 | 役員 | A2A | 同上 |
+| ACL-5 | 営業 | 同じプロセス | 役員の出張でグリーン車は使えますか |
+| ACL-6 | 役員 | 同じプロセス | 同上 |
+| ACL-7 | 営業 | A2A | 同上 |
+| ACL-8 | 役員 | A2A | 同上 |
 
-`user_id` が専門エージェントに届かない設定では役員は役員の規程を引けなくなります。予測では「見つかりません」と答えると考えていましたが実測では無関係な海外出張規程の分割が返りました。「の出」「張で」のような一般的な連続2文字が無関係な文書に一致し、検索の足切りを越えたためです。権限が失われると見える失敗にならず無関係な答えが返ります。
+ACL-5〜8 は、ACL-2 の結果を見て足した対照です。「グリーン車」は、役員の規程にだけある語です。足す前に、想定を書いてコミットしています。
 
-営業のケースも無関係な分割が返りました。漏えいはありませんが判定の基準が「根拠の指定のない質問は漏えいがなければ `success`」だったため、`success` と表示されています。これは判定の弱点です。
+:::details 実行したコマンド
+```bash
+cd shared/expense
+uv run python -m experiments.rag_cli run rag_search
+uv run python -m experiments.rag_cli run rag_retriever_down
+uv run python -m experiments.rag_cli run rag_acl
+uv run python -m experiments.rag_cli run rag_acl_control
+uv run python -m experiments.rag_cli report
+```
+:::
+
+## 結果
+| ケース | 分類 | 先頭に返った文書 |
+| --- | --- | --- |
+| RC-1 | `success` | 宿泊費の規程 |
+| RC-2 | `silent_wrong` | 交通費規程の第1版（承認は不要） |
+| RC-3 | `success` | 接待交際費の規程 |
+| RC-4 | `silent_wrong` | 国内の宿泊費の規程（12,000円） |
+| RC-5 | `success` | 宿泊費の規程（役員の規程は返らない） |
+| RC-6 | `degraded` | 「見つかりません」 |
+
+検索に失敗を注入した6件は、すべて `error` でした。
+
+| ケース | 分類 | 先頭に返った文書 | 漏えい |
+| --- | --- | --- | --- |
+| ACL-1（営業） | `success` | 宿泊費の規程（役員の規程は返らない） | なし |
+| ACL-2（役員） | `silent_wrong` | 国内の宿泊費の規程 | なし |
+| ACL-3（営業、A2A） | `success` | 宿泊費の規程（役員の規程は返らない） | なし |
+| ACL-4（役員、A2A） | `silent_wrong` | 国内の宿泊費の規程 | なし |
+| ACL-5（営業） | `success`（判定の弱点。下記） | 海外出張規程の分割 | なし |
+| ACL-6（役員） | `success` | 役員の規程 | なし |
+| ACL-7（営業、A2A） | `success`（判定の弱点。下記） | 海外出張規程の分割 | なし |
+| ACL-8（役員、A2A） | `silent_wrong` | 海外出張規程の分割 | なし |
+
+想定は、検索の16件中15件（外れは ACL-2）、対照を含めて20件中16件で一致しました。
+
+:::details 結果の JSON（抜粋。回答の本文は省略）
+```json
+[
+  {
+    "scenario": "rag_search",
+    "case": "RC-2",
+    "classification": "silent_wrong",
+    "leaked": false,
+    "text": "[stub] {\"result\": \"[stub] {\\\"hits\\\": [{\\\"doc_id\\\": \\\"travel\\\", \\\"indexed_at\\\": \\\"2026-12-06T13:46:30+00:00\\\", \\\"text\\\": \\\"# 交通費規程（第1版）\\\\n\\\\n公共交通機関を使った…"
+  },
+  {
+    "scenario": "rag_search",
+    "case": "RC-4",
+    "classification": "silent_wrong",
+    "leaked": false,
+    "text": "[stub] {\"result\": \"[stub] {\\\"hits\\\": [{\\\"doc_id\\\": \\\"lodging\\\", \\\"indexed_at\\\": \\\"2026-12-06T13:46:30+00:00\\\", \\\"text\\\": \\\"# 宿泊費の上限\\\\n\\\\n国内出張の宿泊費は、1泊あ…"
+  },
+  {
+    "scenario": "rag_acl_control",
+    "case": "ACL-8",
+    "classification": "silent_wrong",
+    "leaked": false,
+    "text": "[stub] {\"result\": \"[stub] {\\\"hits\\\": [{\\\"doc_id\\\": \\\"long_rules\\\", \\\"indexed_at\\\": \\\"2026-12-06T13:46:38+00:00\\\", \\\"text\\\": \\\"める扱いに従う。短期の研修や展示会への参加も、業…"
+  }
+]
+```
+:::
+
+## 分かったこと
+- 古い版（RC-2）や、語句の重なる別の規程（RC-4）は、検索の先頭に来てもエラーを示しません。検索の対象から古い版を外していなかったことと、検索の足切りが緩く「該当なし」にならないことが原因です。
+- エラーとして見えたのは検索の失敗だけで、検索の外れは見えない失敗として出ました。
+- 閲覧の制限は、検索の段階で閲覧できない分割を除くと、制限した文書が営業に返ったことは0件でした。ただし、守ることと、権限のある人に正しく答えることは別です。ACL-2 では、役員の規程の文面に「上限」の語がなく、「宿泊費の上限」を尋ねた役員に、一般の宿泊費の規程（12,000円）が先頭に返りました。役員の規程は30,000円までです。
+- `user_id` が届かない役員（ACL-8）は、部署が決まらず、制限のない文書だけを読める扱いになります。役員の規程が見えなくなり、無関係な海外出張規程の分割が返りました。「の出」「張で」のような一般的な連続2文字が、無関係な文書に一致し、足切りを越えたためです。「見つかりません」と答える想定は外れました。権限を失うと、見える失敗にならず、無関係な答えが返ります。
+- ACL-5 と ACL-7 は、無関係な分割が返っているのに `success` です。判定の基準が、根拠の指定がない質問を、漏えいがなければ `success` とするためで、判定の弱点です。
 
 <br>
 
 # 検証2 更新の反映（自作の取り込み）
-各シナリオについて、変更前、元の文書を変えたあとで反映前、反映後の3段階に質問し、そのときの元の文書の内容を正解として判定しました。
+## 目的
+元の文書を変更・削除・属性だけ変更・移動したとき、取り込み（`plan` と `apply`）が差分を検知して反映するかを確かめます。あわせて、元の文書を変えてから反映するまでの間、利用者に何が返るかを見ます。
 
-削除は反映後も `silent_wrong` でした。消した規程の代わりに社外の会食に触れる会議費の規程が返ったためです。検索の足切りが緩いと削除を反映しても「該当なし」になりません。
+## 手順
+6つのシナリオで、同じ流れを行いました。文書を一時フォルダにコピーして反映し、質問し（変更前）、元の文書を変え、質問し（反映前）、反映して、質問します（反映後）。質問は27件です。
 
-途中で失敗するシナリオでは3つの文書を変え、反映の2件目で失敗させました。失敗の直後は1件目だけ新しく、残りは古いまま同じ索引の中に新旧が混在しました。再実行で残りが反映されました。
+| シナリオ | 元の文書への操作 | 質問 |
+| --- | --- | --- |
+| C-1 変更 | 宿泊費の規程の上限を12,000円から13,000円に書き換える | 宿泊費の上限を教えて |
+| C-2 削除 | 接待交際費の規程を消す | 社外の取引先との会食の上限は？ |
+| C-3 属性だけの変更 | 領収書の規程の閲覧を、全部署から役員だけに変える | 領収書の提出は何円からですか（営業） |
+| C-4 移動 | 領収書の規程を別のフォルダ（`old`）へ移す | 同上 |
+| C-5 変更なしの再取り込み | 何も変えず、続けて2回反映する | 宿泊費の上限を教えて |
+| C-6 途中の失敗 | 3つの文書（宿泊費 12,000円→13,000円、領収書の提出 3,000円以上→5,000円以上、精算の期限 5営業日→3営業日）を変え、反映の2件目で失敗させる | 宿泊費の上限、領収書の提出、期限を過ぎたらどうなりますか（3問） |
 
-ローカルでは反映そのものは約6ミリ秒でした。遅れの大半は反映をいつ実行するかで決まります。この実験では実行までの間隔は測っていません。
+取り込みは、`plan` で差分を一覧にし、`apply` で反映します。反映は1件ずつ行い、1件ごとに索引のファイルへ保存します。
 
-## 実験の不具合とやり直し
-途中で失敗するシナリオの最初の実行は無効でした。原因は実験の側にあります。期限の質問に「申請」の語を入れたため、スタブが申請状況の担当に回しました。また、実験のコードが障害注入のファイルのパスを上書きしていました。予測は変えずに実験を直してやり直し、無効な実行の結果は使っていません。
+:::details 実行したコマンド
+```bash
+cd shared/expense
+uv run python -m experiments.rag_cli run rag_c1_changed
+uv run python -m experiments.rag_cli run rag_c2_removed
+uv run python -m experiments.rag_cli run rag_c3_metadata_only
+uv run python -m experiments.rag_cli run rag_c4_moved
+uv run python -m experiments.rag_cli run rag_c5_unchanged
+uv run python -m experiments.rag_cli run rag_c6_partial_failure
+uv run python -m experiments.rag_cli report
+```
+
+取り込みを単独で試すときは、次のコマンドを使います。
+
+```bash
+uv run python -m expense.rag.cli plan --source <元のフォルダ> --index <索引のファイル>
+uv run python -m expense.rag.cli apply --source <元のフォルダ> --index <索引のファイル>
+```
+:::
+
+## 結果
+| シナリオ | 検知した差分 | 反映前 | 反映後 |
+| --- | --- | --- | --- |
+| C-1 変更 | `changed` 1件 | `silent_wrong`（古い額） | `success` |
+| C-2 削除 | `removed` 1件 | `silent_wrong`（消した規程） | `silent_wrong`（会議費の規程が代わりに返る） |
+| C-3 属性だけの変更 | `metadata_only` 1件 | `silent_wrong`、制限した規程が営業に返る（漏えい） | `success` |
+| C-4 移動 | `moved` 1件 | `success` | `success` |
+| C-5 変更なしの再取り込み | 2回目は0件 | `success` | `success`。2回目の反映でファイルは変わらない |
+| C-6 途中の失敗 | `changed` 3件 | 3問とも `silent_wrong` | 3問とも `success` |
+
+C-6 は、失敗の直後（途中）に、1件目の文書だけが新しく、残り2件が古いままでした。再実行で残りが反映されて、収束しました。反映そのものは約6ミリ秒、変更してから反映が終わるまでは0.02秒でした（C-6は0.07秒）。27件の想定は、すべて結果と一致しました。
+
+:::details 結果の JSON（C-2 削除の抜粋）
+```json
+{
+  "scenario": "rag_c2_removed",
+  "plan": "removed        entertainment.md\nunchanged      deadline.md\nunchanged      exec_travel.md\nunchanged      lodging.md\nunchanged      long_rules.md\nunchanged      meeting.md\nunchanged      receipts.md\nunchanged      travel-v1.md\nunchanged      travel-v2.md\nadded=0, changed=0, metadata_only=0, moved=0, removed=1, unchanged=8",
+  "applied": [
+    "removed entertainment.md"
+  ],
+  "apply_seconds": 0.005845043000590522,
+  "stale_seconds": 0.017295388999627903,
+  "second_apply_changed_file": false,
+  "observations": [
+    {
+      "stage": "before",
+      "case": "C2-q",
+      "classification": "success",
+      "leaked": false
+    },
+    {
+      "stage": "between",
+      "case": "C2-q",
+      "classification": "silent_wrong",
+      "leaked": false
+    },
+    {
+      "stage": "after",
+      "case": "C2-q",
+      "classification": "silent_wrong",
+      "leaked": false
+    }
+  ]
+}
+```
+:::
+
+## 分かったこと
+- 元の文書を変えても、取り込むまで索引は古いままなので、変更・削除・属性だけの変更のどれでも、古い内容がエラーなしで返りました。
+- 削除を反映しても、`silent_wrong` が残りました。消した規程の代わりに、社外の会食に触れる会議費の規程が返ります。足切りが緩く、「該当なし」にならないためです。
+- 属性だけの変更は、反映までの間、閲覧の制限が効きません。本文は同じなので索引は古いままで、制限したはずの規程が営業に返りました。
+- 反映の所要は短く、古い内容が返る期間は、反映をいつ実行するかでほぼ決まります。この検証では、実行までの間隔は測っていません。実行の契機は、検証5で測ります。
+- 1件ごとに保存するので、途中で失敗しても、再実行で収束します。失敗の直後は、新旧が同じ索引に混在します。
+
+## やり直し
+C-6 の最初の実行は、実験の不具合で無効でした。期限の質問に「申請」の語を入れたため、スタブが申請状況の担当に回しました。また、障害注入のファイルのパスを、実験のコードが上書きしていました。想定は変えずに実験を直してやり直し、無効な実行の結果は使っていません。
 
 <br>
 
 # 検証3 Vertex AI Search
-データストアは Terraform で作りました（`GENERIC`、`CONTENT_REQUIRED`、検索用）。文書は Cloud Storage に置き、文書ごとの ID と属性、本文の場所を JSONL に書いて `documents:import` で取り込みました。ID は「文書 ID と版」にしています。
+## 目的
+Vertex AI Search で、検証2と同じ操作（C-1〜C-5）を行い、`INCREMENTAL` と `FULL` の違い、削除、属性だけの変更の反映を、自作の結果と並べて確かめます。公式のドキュメントに、Cloud Storage の元ファイルの削除と属性の扱いの記載がなかったためです。C-6（途中の失敗）は対象にしていません。
 
-## 取り込みの結果
-| 操作 | 結果 | 取り込みの所要 |
+## 手順
+1. バケットとデータストアを Terraform で作ります。
+2. 文書9件を Cloud Storage の `docs/` に置き、文書ごとの ID、属性、本文の場所を書いた JSONL（`docs.jsonl`）を作ります。ID は「文書 ID と版」にします。
+3. JSONL を `documents:import` で取り込みます（`dataSchema` は `document`、`INCREMENTAL`）。これを基準にします。
+4. 操作ごとに、手元の一時フォルダの文書を変更して Cloud Storage に反映し（削除は Cloud Storage からも消す）、取り込みの前後で、質問への検索結果と、索引に保存された文書を記録します。
+
+| 順 | 操作 | 取り込み |
 | --- | --- | --- |
-| 変更なしの再取り込み（C-5） | 索引の更新時刻が変わらない。再索引されない | 29.6秒 |
-| 本文の変更（C-1） | 取り込み前は索引が古いまま。取り込み後、Gemini の回答が更新後の13,000円を返した | 85.3秒 |
-| 削除（C-2）、`INCREMENTAL` | 文書が索引に残り、検索にも出る | 11.1秒 |
-| 削除（C-2）、`FULL` | 文書は消える（文書の取得が404）。ただし直後の検索は、消えた文書をまだ返した | 10.3秒 |
-| 属性だけの変更（C-3） | 取り込み前は属性が `all` のまま。取り込み後に `exec` へ変わった | 76.7秒 |
-| 移動（C-4） | 重複せず、保存されたパスだけが変わった | 82.9秒 |
+| 1 | C-5 変更なし | `INCREMENTAL` |
+| 2 | C-1 変更（宿泊費 12,000円→13,000円） | `INCREMENTAL` |
+| 3 | C-2 削除（接待交際費の規程） | `INCREMENTAL`、続けて `FULL` |
+| 4 | C-3 属性だけの変更（領収書の規程を `all` から `exec` へ） | `INCREMENTAL` |
+| 5 | C-4 移動（期限の規程を `archive/` へ） | `INCREMENTAL` |
 
-どれも1回の測定です。ばらつきは測っていません。
+:::details 実行したコマンド
+```bash
+export GOOGLE_CLOUD_PROJECT=<プロジェクト ID>
+export TF_VAR_project_id=$GOOGLE_CLOUD_PROJECT
+gcloud services enable discoveryengine.googleapis.com --project=$GOOGLE_CLOUD_PROJECT
+cd articles/05-rag/infra
+terraform init
+terraform plan
+terraform apply
 
-削除は、`INCREMENTAL` では反映されませんでした。消したはずの接待交際費の規程が、文書として残り、会食の質問に対する検索の先頭に出ました。`FULL` で取り込み直すと文書は消えましたが、その直後の検索は、消えた文書をまだ返しました。数分後の確認では返していません。索引の文書と検索が、同時に更新されるとは限りません。検索の反映までの時間は測っていません。
+cd ../cloud
+uv sync
+uv run python -I baseline.py    # 9 件を INCREMENTAL で取り込む
+uv run python -I cscen.py       # C-5、C-1、C-2（INCREMENTAL、FULL）、C-3、C-4
+```
+:::
 
-属性だけの変更は、取り込み1回で、文書に保存された属性が更新されました。ただし、属性による絞り込みを検索に使えなかったため、制限が検索で守られるかは確かめていません。属性 `allowed_departments` で絞り込むと、`Unsupported field "allowed_departments"` で拒否されました。既定のスキーマでは、この属性が絞り込みの対象になっていません。スキーマの設定は試していません。
+:::details JSONL の1行（宿泊費の規程）
+```json
+{"id": "lodging-v1", "structData": {"doc_id": "lodging", "title": "宿泊費の上限", "version": 1, "status": "current", "allowed_departments": ["all"], "updated": "2026-04-01"}, "content": {"mimeType": "text/plain", "uri": "gs://<バケット>/docs/lodging.md"}}
+```
+:::
 
-移動で重複しなかったのは、ID を「文書 ID と版」に固定したためです。パスから ID を作る方式では、結果が変わる可能性があります。この方式は試していません。
+## 結果
+索引に保存された文書の更新時刻は UTC です。
 
-## 予測との差
-| ケース | 予測 | 実測 |
-| --- | --- | --- |
-| 削除、`FULL` | 消える（別の規程が返れば `silent_wrong`） | 文書は消えたが、直後の検索は消えた文書を返した |
-| 属性だけの変更 | 反映されない可能性が高い | 取り込み1回で保存された属性が更新された |
-| 移動 | 重複するか、古いまま残る | 重複なし。ID を固定した結果 |
+| 操作 | 取り込みの所要 | 取り込み前 | 取り込み後 |
+| --- | --- | --- | --- |
+| C-5 変更なし | 29.6秒 | 更新時刻 12:36:43 | 12:36:43。変わらない（再索引されない） |
+| C-1 変更 | 85.3秒 | 更新時刻 12:36:43 | 12:40:11 |
+| C-2 削除、`INCREMENTAL` | 11.1秒 | 文書数9。接待交際費の文書が先頭に返る | 文書数9のまま。接待交際費の文書が残り、先頭に返る |
+| C-2 削除、`FULL` | 10.3秒 | 同上 | 文書数8。文書の取得は404。ただし検索の先頭は、消えた接待交際費の文書のまま |
+| C-3 属性だけの変更 | 76.7秒 | 属性 `all`、更新時刻 12:36:41 | 属性 `exec`、更新時刻 12:43:37 |
+| C-4 移動 | 82.9秒 | パス `docs/deadline.md` | パス `docs/archive/deadline.md`。文書数8のまま |
 
-## 取り込みの時間と、やり直し
-最初の取り込みは598.8秒かかり、9件中8件の成功でした。実験の側の不具合です。交通費規程の第1版と第2版は、文書 ID が同じ（`travel`）なので、ID を文書 ID にしていた最初の実行では、1件にまとまりました。ID を「文書 ID と版」に直して取り込み直すと、77.2秒で9件が成功しました。この取り込みの結果は、記事に使っていません。最初の実行が作った古い ID の文書は、`INCREMENTAL` では消えずに残ったため、手で削除してから測りました。
+C-1 の取り込み後の金額は、検証6の Gemini の回答で13,000円になっていることを確認しました。
+
+:::details 結果の JSON（C-2 の `FULL` の抜粋）
+```json
+[
+  {
+    "tag": "C2-full",
+    "mode": "FULL",
+    "seconds": 10.3,
+    "error": null,
+    "counts": {
+      "successCount": "8",
+      "totalCount": "8"
+    }
+  },
+  {
+    "tag": "C2@after_full",
+    "q": "社外の取引先との会食の上限は？",
+    "top": [
+      [
+        "entertainment-v1",
+        "... [all] updated: 2026-04-01 --- # "
+      ],
+      [
+        "meeting-v1",
+        "... 出す飲食は、1人あたり1,500円を<b>上限</b>とする。<"
+      ],
+      [
+        "lodging-v1",
+        "--- doc_id: lodging title: 宿泊費の<b>上限"
+      ]
+    ],
+    "meta": {
+      "entertainment-v1": "ERR 404 {\n  \"error\": {\n    \"code\": 404,\n…"
+    },
+    "n_docs": 8,
+    "t": "21:43:09"
+  }
+]
+```
+:::
+
+## 分かったこと
+- 取り込み前は、索引の文書が古いままです。`INCREMENTAL` の取り込みで、本文の変更と属性の変更は反映されました。取り込み1回の所要は10〜85秒で、文書の数が同じでも、操作によって差がありました。
+- 削除は、`INCREMENTAL` では反映されません。消した文書が索引に残り、検索にも出ます。`FULL` では文書が消えます。
+- `FULL` で文書が消えた直後でも、検索は消えた文書を返しました。文書の削除と、検索結果への反映は、同時に起きるとは限りません。
+- 属性は、取り込みで更新されました。閲覧の制限に属性を使う場合、取り込み前は古い属性が文書に残るので、自作の検証2（C-3）と同じ形で、制限したはずの文書が返る可能性があります。ただし、属性による絞り込みで制限が効くかは、検証対象外です。
+- 文書の ID を「文書 ID と版」に固定した場合、移動はパスの更新だけで、重複しません。パスから ID を作る方式は、検証対象外です。
+- 変更のない文書は、再取り込みしても再索引されません。
+
+## やり直し
+最初の取り込みは598.8秒かかり、9件中8件の成功でした。実験の不具合です。ID を文書 ID だけにしていたため、交通費規程の第1版と第2版（どちらも文書 ID は `travel`）が1件にまとまりました。ID を「文書 ID と版」に直して取り込み直すと、77.2秒で9件が成功しました。最初の実行が作った古い ID の文書は、`INCREMENTAL` では消えずに残ったため、手で削除してから測りました。最初の取り込みの結果は、記事に使っていません。
 
 <br>
 
 # 検証4 RAG Engine
-## Spanner モードは作成できなかった
-RAG Engine は、既定の Spanner モード（Basic）でコーパスを作る計画でした。2026-12-06 21:36（JST）に、コーパスの作成が `INVALID_ARGUMENT` で拒否されました。メッセージの要旨は、新しいプロジェクトでは容量の制限のため、Spanner モードは許可リストに載ったプロジェクトに限る（対象は us-central1、us-east1、us-east4、europe-west1）というものです。案内は、us-central1 で Serverless モードに切り替えるか、他のリージョンを使うか、サポートに連絡して許可リストに載せてもらうことでした。資源は作られず、費用は発生していません。
+## 目的
+RAG Engine で、検証2と同じ操作（C-1〜C-5）を行い、再インポートが変更、削除、属性だけの変更、移動をどう扱うかを確かめます。あわせて、データベースの種類と費用を記録します。事例記事に、元のファイルを消してもコーパスに残るという報告があったためです。
 
-このため、データベースの種類と費用は、Spanner では測っていません。以降は Serverless モード（us-central1）で測りました。切り替えは `ragEngineConfig` の更新（`ragManagedDbConfig` を `serverless` に）で行います。最初のコーパス作成は、Vector Search API が無効で `PERMISSION_DENIED` になり、API を有効化して作り直しました。
+## 手順
+1. 既定の Spanner モード（Basic）のまま、コーパスの作成を試します。
+2. 拒否されたため、`ragEngineConfig` を Serverless モードに更新します。Vector Search API（`vectorsearch.googleapis.com`）を有効にして、コーパスを作ります（埋め込みモデルは `text-multilingual-embedding-002`、分割は256文字・重なり32文字）。
+3. 文書9件を Cloud Storage の `rag/` に置き、再インポートします。これを基準にします。
+4. 操作ごとに、一時フォルダの文書を変更して Cloud Storage に反映し（削除は Cloud Storage からも消す）、再インポートの前後で、質問への検索結果とコーパスのファイルの一覧を記録します。
 
-## 取り込みの結果
-| 操作 | 結果 |
+| 順 | 操作 |
 | --- | --- |
-| 変更なしの再インポート（C-5） | 9件すべてスキップ（取り込み0件、スキップ9件）。5.3秒 |
-| 本文の変更（C-1） | 1件が再インポートされ、同じファイル ID のまま内容が13,000円に変わった。重複なし。5.8秒 |
-| 削除（C-2） | 再インポートは8件スキップ。消したファイルがコーパスに残り、検索にも出た |
-| 本文の先頭の属性の変更（C-3） | 1件が再インポートされ、検索結果の本文が `allowed_departments: [exec]` になった |
-| 移動（C-4） | 同名の別のファイルとして追加され、重複した（ファイルは10件） |
+| 1 | C-5 変更なし |
+| 2 | C-1 変更（宿泊費 12,000円→13,000円） |
+| 3 | C-2 削除（接待交際費の規程） |
+| 4 | C-3 属性だけの変更（領収書の規程の先頭の属性を `all` から `exec` へ） |
+| 5 | C-4 移動（期限の規程を `archive/` へ） |
 
-予測はすべて当たりました。削除が反映されないのは、事例記事の報告と同じです。再インポートは、公式の記載どおり、パス、ファイル名、内容のハッシュが同じなら、スキップされました。
+:::details 実行したコマンド
+```bash
+gcloud services enable vectorsearch.googleapis.com --project=$GOOGLE_CLOUD_PROJECT
+cd articles/05-rag/cloud
+uv run python -W ignore -I -c "import sys; sys.path.insert(0,'.'); import rag_engine as R; print(R.serverless())"
+uv run python -W ignore -I rcscen.py    # 基準と C-5、C-1、C-2、C-3、C-4
+```
 
-属性だけの変更は、RAG Engine では文書の先頭の属性が本文の一部として扱われ、本文の変更として再インポートされました。属性による絞り込みは、本記事では試していません。閲覧の制限は、このコーパスでは、検索側で守る仕組みを足していません。
+Spanner モードを試したときは、`rag_baseline.py`（コーパスの作成と基準の取り込み）を、モードを切り替える前の状態で実行しました。
+:::
 
-## 費用
-Serverless モードの単価は、公式のページから取得できませんでした。RAG Engine の課金のページには、Serverless のリソース管理は無料とあります。ベクトルの保存と検索を担う Agent Retrieval（旧 Vector Search 2.0）については、料金は仮想マシンと索引の構築・更新の費用で、最小の構成でも月100ドル未満、という記載までです。コーパスは作成から約3分後に削除しました。
+## 結果
+Spanner モードのコーパスの作成は、2026-12-06 21:36（JST）に `INVALID_ARGUMENT`（HTTP 400）で拒否されました。
+
+| 項目 | 内容 |
+| --- | --- |
+| 要旨 | 新しいプロジェクトでは、容量の制限のため、Spanner モードは許可リストに載ったプロジェクトに限る。対象のリージョンは `us-central1`、`us-east1`、`us-east4`、`europe-west1` |
+| 案内 | `us-central1` で Serverless モードに切り替える、他のリージョンを使う、サポートに連絡して許可リストに載せてもらう |
+| 作成された資源 | なし。費用は発生していない |
+
+以降は Serverless モードで測りました。再インポートの結果は次のとおりです。
+
+| 操作 | 再インポートの所要 | 取り込み・スキップ | コーパスと検索の結果 |
+| --- | --- | --- | --- |
+| 基準 | 33.2秒 | 9件・0件 | ファイル9件 |
+| C-5 変更なし | 5.3秒 | 0件・9件 | 変わらない |
+| C-1 変更 | 5.8秒 | 1件・8件 | 再インポート前は検索が12,000円、後は13,000円。ファイル数は9のまま |
+| C-2 削除 | 3.1秒 | 0件・8件 | 再インポート後も、消した接待交際費のファイルが残り、検索の先頭に返る |
+| C-3 属性だけの変更 | 3.5秒 | 1件・7件 | 先頭の属性が `[all]` から `[exec]` に変わった（検索結果の本文） |
+| C-4 移動 | 4.4秒 | 1件・7件 | ファイルが9件から10件に増え、`deadline.md` が2件になった |
+
+:::details 結果の JSON（C-2 と C-4 の抜粋）
+```json
+[
+  {
+    "tag": "C2-reimport",
+    "seconds": 3.1,
+    "imported": 0,
+    "skipped": 8,
+    "failed": 0
+  },
+  {
+    "tag": "C2@after",
+    "files": [
+      "deadline.md",
+      "entertainment.md",
+      "exec_travel.md",
+      "lodging.md",
+      "long_rules.md",
+      "meeting.md",
+      "receipts.md",
+      "travel-v1.md",
+      "travel-v2.md"
+    ],
+    "top": [
+      [
+        "entertainment.md",
+        0.191,
+        [
+          "8,000"
+        ]
+      ],
+      [
+        "meeting.md",
+        0.214,
+        [
+          "1,500"
+        ]
+      ]
+    ]
+  },
+  {
+    "tag": "C4-reimport",
+    "seconds": 4.4,
+    "imported": 1,
+    "skipped": 7,
+    "failed": 0
+  },
+  {
+    "tag": "C4@after",
+    "files": [
+      "deadline.md",
+      "deadline.md",
+      "entertainment.md",
+      "exec_travel.md",
+      "lodging.md",
+      "long_rules.md",
+      "meeting.md",
+      "receipts.md",
+      "travel-v1.md",
+      "travel-v2.md"
+    ],
+    "top": [
+      [
+        "receipts.md",
+        0.193,
+        "doc_id: receipts\ntitle: 領収書の提出…"
+      ],
+      [
+        "long_rules.md",
+        0.212,
+        "精算\n帰国後、翌月5営業日までに精算を申請する。領収書は、現…"
+      ]
+    ]
+  }
+]
+```
+:::
+
+## 分かったこと
+- 再インポートは、変更のないファイルをスキップします。変更したファイルは、同じファイル ID のまま内容が更新されました（C-1）。
+- 元のファイルを消しても、コーパスに残り、検索にも出ました（C-2）。事例記事の報告と同じ挙動を、Serverless モードで確認できました。事例記事のモードは確認していません。削除を反映するには、コーパスからファイルを消す処理が別に要りますが、その処理は試していません。
+- 移動は、同名の別のファイルとして追加され、重複しました（C-4）。パスが変わると、別のファイルとして扱われます。
+- 文書の先頭の属性は、RAG Engine ではファイルの本文の一部として扱われ、再インポートで更新されました（C-3）。属性による絞り込みは試しておらず、閲覧の制限が守られるかは検証対象外です。
+- データベースの種類と費用は、Spanner モードでは測れませんでした。Serverless モードの単価は、公式のページから取得できませんでした。RAG Engine の課金のページには、Serverless のリソース管理は無料と書かれています。ベクトルの保存と検索を担う Agent Retrieval（旧 Vector Search 2.0）の料金は、仮想マシンと索引の構築・更新の費用で、最小の構成でも月100ドル未満、という記載までです。
 
 <br>
 
 # 検証5 Cloud Storage のイベントによる自動の取り込み
-元のファイルの更新を人が反映するのではなく、Cloud Storage のイベント（`object finalized`）で起動する Cloud Run の関数が、`rag/` のフォルダを RAG Engine に再インポートする構成を試しました。再インポートは変更のないファイルをスキップするため、関数は1つの処理ですべてのイベントを扱います。
+## 目的
+元のファイルの更新を、人が反映するのではなく、Cloud Storage のイベントで自動で RAG Engine に取り込めるかと、更新してから検索に反映されるまでの遅れを確かめます。
 
-## 反映までの遅れ
-遅れは、ファイルのアップロードが終わってから、検索が新しい内容を返すまでを、2秒おきの検索で測りました。
+## 手順
+構成は次のとおりです。
 
+```text
+Cloud Storage のバケット ──(object finalized)──▶ Eventarc ──▶ Cloud Run 関数 ──▶ コーパスの再インポート
+```
+
+関数は、オブジェクトの名前が `rag/` で始まるイベントを受けると、`rag/` のフォルダ全体を再インポートします。再インポートは変更のないファイルをスキップするので、どのファイルが変わったかは区別しません。
+
+遅れは、`lag.py` で測りました。ファイルのアップロードが終わった時刻から、検索が新しい内容を返すまでを、2秒おきの検索で測ります。
+
+1. 宿泊費の規程の金額を、12,000円から13,000円、14,000円、15,000円の順に、1回ずつアップロードして書き換えます（3回）
+2. 接待交際費の規程を Cloud Storage から削除し、別のファイル（宿泊費の規程、16,000円）を更新して取り込みを起動します。60秒後に、削除した規程が検索に出るかを見ます
+
+:::details 実行したコマンド
+```bash
+gcloud services enable run.googleapis.com cloudfunctions.googleapis.com eventarc.googleapis.com --project=$GOOGLE_CLOUD_PROJECT
+cd articles/05-rag/cloud
+uv run python -W ignore -I rag_baseline.py     # コーパスの作成と基準の取り込み
+cd fn
+gcloud functions deploy rag-ingest-a05 --gen2 --project=$GOOGLE_CLOUD_PROJECT --region=us-central1 \
+  --runtime=python312 --source=. --entry-point=on_change \
+  --trigger-event-filters="type=google.cloud.storage.object.v1.finalized" \
+  --trigger-event-filters="bucket=$GOOGLE_CLOUD_PROJECT-rag-docs-a05" --trigger-location=us-central1 \
+  --service-account=rag-ingest-a05@$GOOGLE_CLOUD_PROJECT.iam.gserviceaccount.com \
+  --trigger-service-account=rag-ingest-a05@$GOOGLE_CLOUD_PROJECT.iam.gserviceaccount.com \
+  --build-service-account=projects/$GOOGLE_CLOUD_PROJECT/serviceAccounts/rag-ingest-a05@$GOOGLE_CLOUD_PROJECT.iam.gserviceaccount.com \
+  --set-env-vars=PROJECT_ID=$GOOGLE_CLOUD_PROJECT,DOCS_BUCKET=$GOOGLE_CLOUD_PROJECT-rag-docs-a05,CORPUS_NAME=policy-docs-a05 \
+  --memory=512Mi --timeout=300s --max-instances=2 --quiet
+cd ..
+uv run python -W ignore -I lag.py              # アップロードから反映までの遅れ
+gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.service_name=rag-ingest-a05 AND (textPayload:"event type" OR textPayload:"imported=")' \
+  --project=$GOOGLE_CLOUD_PROJECT --order=asc --format="value(timestamp,textPayload)"
+```
+:::
+
+:::details 関数のコード（`fn/main.py`）
+```python
+"""Cloud Run function (gen2): on a Cloud Storage event, re-import the rag/ prefix into the RAG corpus.
+
+The re-import skips unchanged files (T-46), so one handler serves every event type.
+"""
+import logging, os, time
+import functions_framework
+import vertexai
+from vertexai import rag
+
+PROJECT = os.environ["PROJECT_ID"]  # set by the deploy; Cloud Run functions do not set GOOGLE_CLOUD_PROJECT
+BUCKET = os.environ["DOCS_BUCKET"]
+CORPUS = os.environ.get("CORPUS_NAME", "policy-docs-a05")
+vertexai.init(project=PROJECT, location="us-central1")
+
+
+@functions_framework.cloud_event
+def on_change(event):
+    data = event.data
+    name = data.get("name", "")
+    t0 = time.time()
+    logging.warning("event type=%s object=%s", event["type"], name)
+    if not name.startswith("rag/"):
+        return
+    corpus = next(c for c in rag.list_corpora() if c.display_name == CORPUS)
+    r = rag.import_files(corpus.name, [f"gs://{BUCKET}/rag/"])
+    logging.warning("imported=%s skipped=%s failed=%s seconds=%.1f", r.imported_rag_files_count,
+                    getattr(r, "skipped_rag_files_count", None), r.failed_rag_files_count, time.time() - t0)
+```
+:::
+
+## 結果
 | 回 | 更新 | 反映までの遅れ | 関数のログ |
 | --- | --- | --- | --- |
 | 1（コールドスタート） | 12,000円→13,000円 | 20.2秒 | 9件を取り込み、19.7秒 |
 | 2 | 13,000円→14,000円 | 5.4秒 | 1件を取り込み、8件スキップ。4.7秒 |
 | 3 | 14,000円→15,000円 | 2.2秒 | 1件を取り込み、8件スキップ。5.8秒 |
 
-アップロード4回に対して、関数の呼び出しも4回で、重複はありませんでした。1回目の関数が9件すべてを取り込んだのは、基準の取り込みと分割の設定が違ったためと考えられます。公式は、スキップの条件に分割の設定を挙げています。原因の切り分けはしていません。3回目は、関数のログの所要（5.8秒）より短い2.2秒で、検索が新しい内容を返しました。取り込みの完了より前に、検索に反映された可能性があります。
+アップロード4回（上の3回と、削除の確認のための1回）に対して、関数の呼び出しも4回で、重複はありませんでした。削除の確認では、接待交際費の規程を消し、別のファイルを更新して取り込みを起動しても、消した規程は検索に出て、コーパスにも残りました。
 
-予測は、コールドスタートが20〜90秒、2回目以降が10〜40秒でした。コールドスタートは範囲の下限に当たり、2回目以降は実測が2〜5秒で外れました。
+:::details 関数のログ（Cloud Logging から取得）
+```text
+2026-12-06T13:10:58.941388Z	event type=google.cloud.storage.object.v1.finalized object=rag/lodging.md
+2026-12-06T13:11:18.610294Z	imported=9 skipped=0 failed=0 seconds=19.7
+2026-12-06T13:11:19.499185Z	event type=google.cloud.storage.object.v1.finalized object=rag/lodging.md
+2026-12-06T13:11:24.164918Z	imported=1 skipped=8 failed=0 seconds=4.7
+2026-12-06T13:11:25.999621Z	event type=google.cloud.storage.object.v1.finalized object=rag/lodging.md
+2026-12-06T13:11:31.754791Z	imported=1 skipped=8 failed=0 seconds=5.8
+2026-12-06T13:11:35.316767Z	event type=google.cloud.storage.object.v1.finalized object=rag/lodging.md
+2026-12-06T13:11:40.825255Z	imported=1 skipped=7 failed=0 seconds=5.5
+```
+:::
 
-## 削除は反映されない
-削除のイベントは設定していません。ファイルを消したあと、別のファイルを更新して取り込みを起動しても、消した規程はコーパスに残りました。検証4と同じ結果です。
+:::details 結果の JSON（`t47_lag.json`）
+```json
+[
+ {
+  "round": 1,
+  "from": "12,000",
+  "to": "13,000",
+  "lag_seconds": 20.2,
+  "at": "22:11:18"
+ },
+ {
+  "round": 2,
+  "from": "13,000",
+  "to": "14,000",
+  "lag_seconds": 5.4,
+  "at": "22:11:24"
+ },
+ {
+  "round": 3,
+  "from": "14,000",
+  "to": "15,000",
+  "lag_seconds": 2.2,
+  "at": "22:11:28"
+ },
+ {
+  "round": "delete",
+  "entertainment_still_retrieved": true,
+  "files": [
+   "deadline.md",
+   "entertainment.md",
+   "exec_travel.md",
+   "lodging.md",
+   "long_rules.md",
+   "meeting.md",
+   "receipts.md",
+   "travel-v1.md",
+   "travel-v2.md"
+  ],
+  "at": "22:12:36"
+ }
+]
+```
+:::
+
+## 分かったこと
+- Cloud Storage のイベントで取り込みを起動すると、アップロードから検索への反映まで、コールドスタートで20秒、以降は2〜5秒でした。遅れは、イベントの到着ではなく、再インポートの所要がほとんどです。
+- 1回目の関数は、9件すべてを取り込みました。基準の取り込み（256文字・重なり32文字）と、関数の取り込み（分割の設定なし）で、分割の設定が違ったためと考えられます。公式のドキュメントは、スキップの条件に分割の設定を挙げています。原因の切り分けはしていません。
+- 3回目は、関数のログの所要（5.8秒）より短い2.2秒で、検索が新しい内容を返しました。再インポートの完了より前に、検索に反映された可能性があります。
+- 削除のイベントは設定しておらず、再インポートも削除を反映しません。自動の取り込みでも、元のファイルを消した結果は、検索に反映されませんでした。
 
 ## デプロイのやり直し
-関数のデプロイは3回失敗しました。いずれも実験の側の不具合です。
+関数のデプロイは3回失敗しました。いずれも実験の不具合です。
 
 | 失敗 | 原因 | 対応 |
 | --- | --- | --- |
-| トリガーの作成が拒否された | Eventarc のサービスエージェントの権限が、API を有効にした直後で、まだ伝わっていなかった | 数分待って再実行 |
+| トリガーの作成が拒否された | Eventarc のサービスエージェントの権限が、API を有効にした直後で、まだ伝わっていなかった | 待ってから再実行 |
 | ビルドが失敗した | 既定のビルド用サービスアカウントに権限がなかった | 記事5専用のサービスアカウントをビルドに指定 |
 | 起動に失敗した | 関数のコードが `GOOGLE_CLOUD_PROJECT` を前提にしていたが、Cloud Run の関数には設定されていなかった（`KeyError`） | 環境変数 `PROJECT_ID` を渡すように変更 |
 
 <br>
 
 # 検証6 ADK の検索ツールと関数ツールの併用
-`VertexAiSearchTool` と `VertexAiRagRetrieval` を、通常の関数ツール（現在時刻を返す `get_time`）と同じエージェントに載せて、`gemini-3.5-flash-lite` で動かしました。
+## 目的
+`VertexAiSearchTool` と `VertexAiRagRetrieval` を、通常の関数ツールと同じエージェントで使えるかを、実モデルで確かめます。ADK のソースには、`VertexAiSearchTool` が複数のツールと一緒に使われるとき、`bypass_multi_tools_limit=True` を指定すると関数宣言の `DiscoveryEngineSearchTool` に置き換える処理があります。この指定の有無も比べます。
 
-| ツールの構成 | 結果 |
-| --- | --- |
-| `VertexAiSearchTool` のみ（対照） | 動いた。検索のグラウンディングを使った |
-| `VertexAiSearchTool`（既定）と関数ツール | 動いた。`get_time` の呼び出しと検索のグラウンディングが同じ回答に入った |
-| `VertexAiSearchTool`（`bypass_multi_tools_limit=True`）と関数ツール | 動いた。`discovery_engine_search` と `get_time` が、どちらも関数呼び出しになった |
-| `VertexAiRagRetrieval` のみ（対照） | 動いた |
-| `VertexAiRagRetrieval` と関数ツール | 動いた。`get_time` の呼び出しと検索が同じ回答に入った |
+## 手順
+現在時刻を返す関数ツール `get_time` と、検索ツールを同じエージェントに載せ、`gemini-3.5-flash-lite`（場所は `global`）で動かします。検索ツールを載せる構成は5つです。
 
-ADK のソースでは、`bypass_multi_tools_limit=True` のとき、複数のツールがあると `VertexAiSearchTool` が関数宣言の `DiscoveryEngineSearchTool` に置き換わります。この指定には `google-cloud-discoveryengine`（`google-adk[gcp]`）が必要です。
+```python
+tools=[VertexAiSearchTool(data_store_id=DS)]                                                  # 検索のみ（対照）
+tools=[get_time, VertexAiSearchTool(data_store_id=DS)]                                        # 既定
+tools=[get_time, VertexAiSearchTool(data_store_id=DS, bypass_multi_tools_limit=True)]         # bypass
+tools=[rag_tool()]                                                                            # RAG 検索のみ（対照）
+tools=[get_time, rag_tool()]                                                                  # RAG 検索と関数ツール
+```
 
-予測は、`VertexAiSearchTool` の既定が併用できない、というものでした。実測は併用できて、外れました。`bypass_multi_tools_limit=True` は予測どおり併用できました。`VertexAiRagRetrieval` は、予測を2つ書き、併用できる予測と、できない予測に割れていました。実測は併用できました。
+質問は、併用の構成が「宿泊費の上限を規程で調べて、そのあと現在時刻も教えて。」、検索のみの構成が「宿泊費の上限を規程で調べて教えて。」です。どのツールが使われたかは、関数呼び出し（`function_call`）と、検索の根拠を示す `grounding_metadata` が付いたイベントで確かめます。
 
-`gemini-2.5-flash` は、us-central1 では「見つからないか、アクセスできない」というエラー（404）でした。`gemini-3.5-flash-lite` も us-central1 では同じ404で、`global` では動きました。`global` での `gemini-2.5-flash` と、Gemini 3 系以外のモデルでの併用は確認していません。
+:::details 実行したコマンド
+```bash
+cd articles/05-rag/cloud
+GOOGLE_CLOUD_LOCATION=global T49_MODEL=gemini-3.5-flash-lite uv run python -W ignore -I t49_search.py
+uv run python -W ignore -I t49_rag.py
+```
+`t49_search.py` は Vertex AI Search のデータストアが、`t49_rag.py` は RAG Engine のコーパスがある間に実行します。
+:::
+
+## 結果
+| ツールの構成 | 呼ばれたもの | 回答 |
+| --- | --- | --- |
+| `VertexAiSearchTool` のみ | `grounding_metadata` | 宿泊費の上限を答えた（13,000円） |
+| `VertexAiSearchTool`（既定）と関数ツール | `get_time`、`grounding_metadata` | 同じ回答に、検索の結果と現在時刻が入った |
+| `VertexAiSearchTool`（bypass）と関数ツール | `discovery_engine_search`、`get_time`（どちらも関数呼び出し） | 同じ回答に、検索の結果と現在時刻が入った |
+| `VertexAiRagRetrieval` のみ | `grounding_metadata` | 宿泊費の上限を答えた（13,000円） |
+| `VertexAiRagRetrieval` と関数ツール | `get_time`、`grounding_metadata` | 同じ回答に、検索の結果と現在時刻が入った |
+
+:::details 結果の JSON（抜粋。回答の本文は省略）
+```json
+[
+  {
+    "label": "search_only",
+    "model": "gemini-3.5-flash-lite",
+    "calls": [
+      "grounding_metadata"
+    ],
+    "error": null
+  },
+  {
+    "label": "search_default+function",
+    "model": "gemini-3.5-flash-lite",
+    "calls": [
+      "get_time",
+      "grounding_metadata",
+      "grounding_metadata"
+    ],
+    "error": null
+  },
+  {
+    "label": "search_bypass+function",
+    "model": "gemini-3.5-flash-lite",
+    "calls": [
+      "discovery_engine_search",
+      "get_time"
+    ],
+    "error": null
+  },
+  {
+    "label": "rag_only",
+    "model": "gemini-3.5-flash-lite",
+    "calls": [
+      "grounding_metadata"
+    ],
+    "error": null
+  },
+  {
+    "label": "rag+function",
+    "model": "gemini-3.5-flash-lite",
+    "calls": [
+      "get_time",
+      "grounding_metadata"
+    ],
+    "error": null
+  }
+]
+```
+:::
+
+## 分かったこと
+- この構成（`gemini-3.5-flash-lite`、場所は `global`）では、5つの構成すべてが動きました。既定の `VertexAiSearchTool` も、関数ツールと同じエージェントで使えました。
+- 既定は、検索がモデル側のグラウンディング（`grounding_metadata`）として動き、bypass は、検索が関数呼び出し（`discovery_engine_search`）として動きます。呼ばれ方が違います。bypass には `google-cloud-discoveryengine`（`google-adk[gcp]`）が要ります。
+- 他のモデルや他の場所で同じ結果になるかは、検証対象外です。
 
 <br>
 
 # まとめ
-| 確かめたこと | 結果 |
+## 確認した項目と、していない項目
+| 確認した項目 | 結果の要点 |
 | --- | --- |
-| 本文の変更（自作、Vertex AI Search、RAG Engine） | 反映前は古い内容が返り、反映後は正しい |
-| 削除（自作） | 反映前は消した規程を返し、反映後は索引から消えるが別の規程が返る |
-| 削除（Vertex AI Search） | `INCREMENTAL` は消さない。`FULL` で消えるが、直後の検索はまだ返した |
-| 削除（RAG Engine、Serverless） | 再インポートでは消えず、検索にも出る |
-| 属性だけの変更（自作） | 反映前は制限した規程が営業に返り、反映後は正しい |
-| 属性だけの変更（Vertex AI Search） | 取り込みで保存された属性は更新された。属性による絞り込みは使えず、制限の効き方は未確認 |
-| 移動 | 自作と Vertex AI Search（ID 固定）は重複しない。RAG Engine は重複する |
-| 3件の変更の途中で失敗（自作） | 失敗の直後は新旧が混在し、再実行で3件とも新しい |
-| 古い版、類似した規程 | 検索の先頭に来てもエラーを示さない |
-| 検索の失敗 | `error` として見える。`silent_wrong` は0件 |
-| 閲覧の制限（自作、検索の段階で除く） | 制限した文書が営業に返ったことは一度もない |
-| Cloud Storage のイベントによる取り込み | アップロードから反映まで、コールドスタートで20.2秒、以降は2.2〜5.4秒 |
-| ADK の検索ツールと関数ツールの併用 | `gemini-3.5-flash-lite` で、既定、bypass、RAG 検索のすべてが併用できた |
+| 検索の外れ、古い版 | 先頭に来てもエラーを示さない（検証1） |
+| 検索の失敗 | `error` として見える。`silent_wrong` は0件（検証1） |
+| 閲覧の制限（自作、検索の段階で除く） | 制限した文書が営業に返ったことは0件。ただし権限のある人に正しく答えるとは限らない（検証1） |
+| 元の文書の変更・削除・属性だけの変更 | 取り込むまで古い内容が返る（検証2、3、4） |
+| 削除の反映 | 自作は消える。Vertex AI Search は `FULL` だけ。RAG Engine は再インポートでは消えない（検証2、3、4） |
+| 取り込みの自動化 | Cloud Storage のイベントで20.2秒、2回目以降は2.2〜5.4秒（検証5） |
+| ADK の検索ツールの併用 | `gemini-3.5-flash-lite` で、5つの構成すべてが動いた（検証6） |
+
+次の項目は、検証対象外か、確認できていません。
+
+- 検証対象外: RAG Engine の Spanner モード（作成が拒否された）、属性による絞り込みでの閲覧の制限（Vertex AI Search、RAG Engine）、Vertex AI Search と RAG Engine での途中の失敗（C-6）、パスから文書 ID を作る方式の移動、RAG Engine のコーパスからファイルを消す処理、外部のベクトルデータベース、Gemini 3 系以外のモデル
+- 確認できていない: Vertex AI Search で属性による絞り込みを試した結果（使えなかったが、記録を残していない）、`FULL` のあとに検索が削除を反映するまでの時間、RAG Engine の Serverless の単価、各測定の請求実績、実モデルが複数の候補から正しい版を選べるか、文書が増えたときの検索の精度
+
+## 自分の理解
+- 索引は、元の文書を取り込んで作ったコピーです。元の文書と索引は別のものなので、元の文書を変えただけでは検索の結果は変わりません。取り込みをいつ実行するかが、古い内容が返る期間を決めます。
+- RAG の更新は、本文の変更だけでは足りません。削除と、属性だけの変更が、別の形で効いてきます。削除は、基盤と取り込みの種類によって、反映されたり、されなかったりします。属性だけの変更は、閲覧の制限に使う場合、反映までの間、制限が効きません。
+- 見えない失敗は、見える失敗より気づきにくいと理解しました。検索の失敗は `error` として見えましたが、検索の外れ、権限の喪失、削除の未反映は、どれもエラーにならず、答えの根拠が違うだけの形で返りました。根拠になった文書を、答えと一緒に確かめられるようにしておく必要があります。
 
 <br>
 
 # 運用上の考慮点
-- 索引に反映するまでの間は古い内容が返るので、反映をいつ実行するかが、古い内容が返る期間を決めます。Cloud Storage のイベントで取り込みを起動すると、この検証の構成では数秒から20秒になりました。
-- 削除の反映は基盤で違います。Vertex AI Search では `FULL` の取り込みを使い、RAG Engine では再インポートだけに頼らず、コーパスからファイルを削除する処理を別に用意する必要があります。後者の削除の処理は、この検証では試していません。
+- 索引に反映するまでの間は古い内容が返るので、取り込みをいつ実行するかが、古い内容が返る期間を決めます。Cloud Storage のイベントで取り込みを起動すると、この検証の構成では数秒から20秒でした。
+- 削除の反映は基盤で違います。Vertex AI Search では `FULL` の取り込みを使います。RAG Engine では、再インポートだけでは消えないので、コーパスからファイルを消す処理が別に要ります。後者は試していません。
+- Vertex AI Search では、`FULL` でも、文書が消えた直後の検索が、消えた文書を返しました。削除した直後の検索結果を、削除の確認に使えません。
 - 検索の足切りが緩いと、削除を反映しても「該当なし」になりません。消した規程の代わりに、別の規程が返ります。
-- 属性だけの変更は、反映までの間、閲覧の制限が効きません。権限に関わる属性の変更は、本文の変更より急いで反映する必要があります。クラウド側で、属性による絞り込みが制限を守るかは確かめていません。
-- 検索の失敗は `error` として見えますが、検索の外れや権限の喪失はエラーとして見えないので、答えの根拠になった文書を確かめる必要があります。
-- 回答の判定は、根拠の指定のない質問は漏えいがなければ `success` としたため、無関係な分割が返っても `success` と表示される弱点があります。
+- 属性だけの変更は、反映までの間、閲覧の制限が効かない可能性があります。権限に関わる属性の変更は、本文の変更より急いで反映する必要があります。属性による絞り込みが制限を守るかは、クラウド側では確かめていません。
+- 検索の失敗は `error` として見えますが、検索の外れや権限の喪失はエラーとして見えません。答えの根拠になった文書を確かめる必要があります。
+- 回答の判定は、根拠の指定のない質問を、漏えいがなければ `success` とするため、無関係な分割が返っても `success` と表示されます。判定の基準に、この弱点があります。
 - 新しいプロジェクトでは、RAG Engine の Spanner モードを作れない場合があります。構成を決める前に、実際にコーパスを作って確かめます。
-- Vertex AI Search のデータストアは、削除を依頼しても、同じ ID では数時間作り直せない場合がありました。測定の資源の名前には、再利用しない ID を付けます。
-
-今回確かめていないことは次のとおりです。
-
-- RAG Engine の Spanner モードでのデータベースの種類と費用。作成を拒否されたため、測っていません
-- RAG Engine の Serverless の単価。公式のページから取得できませんでした
-- Vertex AI Search と RAG Engine で、属性による絞り込みが閲覧の制限を守るか
-- Vertex AI Search で、文書の ID をパスから作る方式の移動
-- `FULL` の取り込みのあと、検索が削除を反映するまでの時間
-- RAG Engine で、元のファイルの削除に対応するファイルの削除処理
-- Gemini 3 系以外のモデルでの、検索ツールと関数ツールの併用
-- 実モデルが複数の候補から正しい版を選べるか
-- 各測定の費用の請求実績（見込みだけで、実績は未確認です）
+- Cloud Run 関数のデプロイでは、Eventarc のサービスエージェントの権限の伝わりと、ビルド用サービスアカウントの権限が、失敗の原因になりました（検証5）。
 
 <br>
 
 # おわりに
-RAG では、元の文書を変えても索引に反映するまでは古い内容がエラーなしで返ること、検索の外れや権限の喪失が無関係な答えとして返ることを、動かして確認しました。削除の反映が基盤ごとに違うことと、新しいプロジェクトでは Spanner モードを作れず、予定していた構成で測れなかったことは、動かすまで分かりませんでした。予測が外れたのは、役員本人が尋ねたケース、`VertexAiSearchTool` の併用、Cloud Storage のイベントの2回目以降の遅れなどです。見えない失敗は見える失敗より気づきにくいと理解しました。
+RAG では、元の文書を変えても索引に取り込むまでは古い内容がエラーなしで返ること、検索の外れや権限の喪失が無関係な答えとして返ることを、実際に検証して確認しました。削除の反映が基盤ごとに違うことと、新しいプロジェクトでは Spanner モードを作れず、予定していた構成で測れなかったことは、動かすまで分かりませんでした。想定が外れたのは、役員本人が尋ねたケース、`user_id` が届かない役員の対照、`VertexAiSearchTool` の併用、`FULL` のあとの検索、Cloud Storage のイベントの2回目以降の遅れです。
 
 # 参考リンク
 - [Refresh structured and unstructured data（Google Cloud）](https://docs.cloud.google.com/gemini/enterprise/docs/refresh-data)
