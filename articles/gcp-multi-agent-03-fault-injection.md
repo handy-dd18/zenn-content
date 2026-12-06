@@ -71,7 +71,7 @@ orchestrator、専門エージェント、スタブ、`silent_wrong` などの�
 | セッションの保存先の書き込みがエラーなしで失われる | 5つのユースケースすべてが `hang`（応答が返らない） | エラーの表示、`silent_wrong` |
 | 呼び出し権限の剥奪（ローカル） | UC-1〜3が0.1秒でエラー | UC-4 と UC-5 への影響 |
 | 実モデルでの専門エージェントの停止と A2A のタイムアウト | 失敗を利用者向けの文面で伝える回答。自動分類は4件を `silent_wrong` と判定した | 誤りを隠した回答（0件） |
-| クラウドで呼び出し元のロールを外す | ロールを外してから83秒後までは呼び出しが成功し、96秒後から `403 PERMISSION_DENIED` | ロールを外した直後に拒否されること |
+| クラウドで呼び出し元のロールを外す | 外してから42秒後までは呼び出しが成功し、53秒後から `403 PERMISSION_DENIED`。戻してから呼び出しが成功するまで約90秒 | ロールを外した直後に拒否されること |
 
 「起きなかったこと」の列は想定していて起きなかったことや、影響が及ばなかった範囲を示します。影響の範囲は及んだ範囲と及ばなかった範囲の両方で分かるためです。
 
@@ -86,7 +86,7 @@ orchestrator、専門エージェント、スタブ、`silent_wrong` などの�
 - 失敗の形は、エラーとは限りません。セッションの書き込みがエラーなしで失われると、エラーは出ず、応答が返らない状態（`hang`）になりました。同じ呼び出しが ADK の上限の500回まで繰り返されます。
 - 一部の呼び出しだけが失敗する場合、質問の成功率はその質問が通る呼び出しの数で見積もれます。専門エージェントを呼ぶ質問は通る呼び出しが多く、成功率が低くなります。
 - 実モデルの回答は、失敗を利用者向けの文面で伝えます。語の一致でエラーを判定する仕組みでは、この文面を見落とします。
-- 権限の取り消しは、すぐには効きません。取り消してから拒否に変わるまで、1分半ほどかかりました。
+- 権限の取り消しはすぐには効きません。取り消してから拒否に変わるまで50秒〜1分半ほどかかりました。
 
 <br>
 
@@ -168,7 +168,7 @@ orchestrator は専門エージェントをツールとして呼びます。こ�
 | 3 | 2種類の障害 × 5つのユースケース = 10件 | 手元 | スタブ |
 | 4 | 1種類の障害 × 5つのユースケース = 5件 | 手元 | スタブ |
 | 5 | 3種類の障害 × 5つのユースケース = 15件（障害の最中）。障害の前後も聞くので実行した質問は45件 | 手元 | 実モデル（Gemini 3.5 Flash-Lite） |
-| 6 | ロールを外す・戻す操作の前後の呼び出し | Google Cloud | 実モデル（Gemini 3.5 Flash-Lite。応答の確認だけ） |
+| 6 | ロールを外す・戻す操作の前後の取得と呼び出し | Google Cloud | 実モデル（Gemini 3.5 Flash-Lite。応答の確認だけ） |
 
 表の列を載せる理由は次のとおりです。
 
@@ -179,7 +179,7 @@ orchestrator は専門エージェントをツールとして呼びます。こ�
 :::details 作成したクラウドのリソース（検証6）
 - Agent Runtime: 表示名 `sample-agent-a03`、リージョン `us-central1`、インスタンス数は最小0・最大1、1 vCPU ・2GiB。サンプルのエージェント（専門エージェントではない）をデプロイしました。
 - サービスアカウント: ランタイム用（`a03-fault-runtime`）と呼び出し元用（`a03-fault-caller`）の2つ。
-- カスタムロール `a03faultInvokerV1`: Agent Runtime を呼ぶ4つの権限（`aiplatform.reasoningEngines.get`、`aiplatform.reasoningEngines.query`、`aiplatform.reasoningEngineRuntimeRevisions.get`、`aiplatform.reasoningEngineRuntimeRevisions.query`）だけを持ちます。これを呼び出し元のサービスアカウントに付けました。
+- カスタムロール `a03faultInvokerV2`: Agent Runtime を呼ぶ4つの権限（`aiplatform.reasoningEngines.get`、`aiplatform.reasoningEngines.query`、`aiplatform.reasoningEngineRuntimeRevisions.get`、`aiplatform.reasoningEngineRuntimeRevisions.query`）だけを持ちます。これを呼び出し元のサービスアカウントに付けました。
 - 資源の名前は、他の記事の資源と重ならないように、記事3専用にしました。測定のあとすべて削除しました。
 - Terraform のコードは、リポジトリの [`articles/03-fault-injection/infra/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/03-fault-injection/infra) にあります。
 :::
@@ -619,11 +619,20 @@ UC-5 はスタブと比較できません。実モデルは記憶の引き出し
 呼び出し元のサービスアカウントのロールを外したとき、どのような失敗が呼び出し側に見えるか、ロールを外してからどのくらいで効くかを確認します。戻したときにどのくらいで成功に戻るかも見ます。
 
 ## 手順
-サンプルのエージェント（専門エージェントではない）を Agent Runtime にデプロイし、呼び出し専用のサービスアカウントとして呼びました。呼び出し元のサービスアカウントには、Agent Runtime を呼ぶ4つの権限（リソースの取得と呼び出しの各2つ）だけを持つカスタムロールを付けました。取得の権限を含めたのは検証用のスクリプトが呼び出しの前にリソースを取得するためです。ロールを外す・戻す操作は Terraform の変数（`grant_caller_role`）で行い、外している間と戻している間は呼び出しのあとに8秒待つ間隔（約13秒おき）で1回ずつ呼びました。
+サンプルのエージェント（専門エージェントではない）を Agent Runtime にデプロイし、呼び出し専用のサービスアカウントとして呼びました。呼び出し元のサービスアカウントには、Agent Runtime を呼ぶ4つの権限（リソースの取得と呼び出しの各2つ）だけを持つカスタムロールを付けました。ロールを外す・戻す操作は Terraform の変数（`grant_caller_role`）で行いました。
+
+測定では約10秒おきに次の2つを順に実行し、結果をファイルに記録しました。
+
+- `get`: Agent Runtime のリソースの取得
+- `query`: エージェントの呼び出し（`stream_query`）。ロールがある間に取得したリソースのオブジェクトを使うので、`get` が拒否されたあとも呼び出し自体の結果が分かります
 
 専門エージェントを A2A で Agent Runtime に出す経路は、今回は用意していません。Agent Runtime のコンテナ契約は A2A ではなく、実装すると大きな追加になるためです。そのため、orchestrator 経由で専門エージェントを呼ぶ経路は、検証対象外です。
 
-検証前の想定はロールを外すと拒否（403）になり、戻すと成功に戻る、でした。反映の遅れは想定に含めていませんでした。
+検証前の想定は次のとおりです。公式ドキュメントには、IAM の変更は結果整合でポリシーの変更の反映は通常2分、7分以上かかることもあると書かれています（[Access change propagation](https://docs.cloud.google.com/iam/docs/access-change-propagation)）。この記述をもとに、反映までの時間に幅を持たせました。
+
+- ロールを外してもしばらくは成功し、30〜180秒後に `get` と `query` が `403 PERMISSION_DENIED` になる
+- 拒否の文面には、`get` では `aiplatform.reasoningEngines.get`、`query` では `aiplatform.reasoningEngines.query` が現れる
+- ロールを戻すと、20〜180秒後に `get` と `query` が成功に戻る
 
 :::details 実行したコマンド
 ```bash
@@ -631,7 +640,7 @@ UC-5 はスタブと比較できません。実モデルは記憶の引き出し
 cd articles/03-fault-injection/infra
 terraform init
 terraform plan
-terraform apply
+terraform apply -var custom_role_suffix=V2
 
 # 2. デプロイ（agents/sample_agent で。共有の名前を使わないよう、環境変数で上書きする）
 cd ../../../agents/sample_agent
@@ -642,59 +651,61 @@ export SESSION_BACKEND=memory
 export ENV_NAME=a03
 uv run python -m deploy.cli deploy      # 出力の RESOURCE_NAME を控える
 
-# 3. 呼び出し元のサービスアカウントとして呼ぶ
+# 3. 呼び出し元のサービスアカウントとして、ロールを外す・戻すを行いながら測る
+#    （スクリプトが terraform apply を実行し、get と query の結果を1行ずつ書き出す）
 export CALLER_SA=<呼び出し元サービスアカウント>
 export RUNTIME_RESOURCE_NAME=<RESOURCE_NAME>
-uv run python -m deploy.auth_denied_probe --calls 3        # ロールあり
+uv run python -m deploy.auth_denied_measure \
+  --infra ../../articles/03-fault-injection/infra \
+  --out ../../articles/03-fault-injection/results/cloud_auth_denied.jsonl \
+  -- -var=custom_role_suffix=V2
 
-# 4. ロールを外す。外したあと、失敗に変わるまで約13秒おきに呼ぶ
-(cd ../../articles/03-fault-injection/infra && terraform apply -var grant_caller_role=false)
-for i in $(seq 1 36); do uv run python -m deploy.auth_denied_probe --calls 1; sleep 8; done
-
-# 5. ロールを戻す。成功に戻るまで同様に呼ぶ
-(cd ../../articles/03-fault-injection/infra && terraform apply -var grant_caller_role=true)
-for i in $(seq 1 36); do uv run python -m deploy.auth_denied_probe --calls 1; sleep 8; done
-
-# 6. 削除
+# 4. 削除
 uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-agent-a03 であることを確認してから
-(cd ../../articles/03-fault-injection/infra && terraform destroy)
+(cd ../../articles/03-fault-injection/infra && terraform destroy -var custom_role_suffix=V2)
 ```
 :::
 
 ## 結果
 ロールを外す・戻す操作の `terraform apply` が完了した時点を0秒として、想定と結果を並べました。
 
-| 操作 | 想定 | 結果 |
+| 項目 | 想定 | 結果 |
 | --- | --- | --- |
-| ロールを外す | 外すと拒否される | 83秒後までの7回は成功。96秒後から拒否（`403 PERMISSION_DENIED`） |
-| ロールを戻す | 戻すと成功に戻る | 40秒後までの4回は拒否。53秒後から成功 |
+| 外してから `get` が拒否されるまで | 30〜180秒 | 53秒（42秒後までは成功） |
+| 外してから `query` が拒否されるまで | 30〜180秒 | 53秒（73秒後に1回だけ成功し、84秒後から拒否が続いた） |
+| 拒否の文面の権限名 | `get` と `query` でそれぞれの権限 | 想定どおり |
+| 戻してから `get` が成功するまで | 20〜180秒 | 0秒（最初の呼び出しから成功） |
+| 戻してから `query` が成功するまで | 20〜180秒 | 90秒（80秒後までは拒否） |
 
-呼び出しごとの結果と所要時間は、次のとおりです。
+呼び出しごとの結果は次のとおりです。時刻は呼び出しを始めた時点です。
 
-| 時点 | 回数 | 結果 | 1回の所要時間 |
+| 時点 | 回数 | `get` | `query` |
 | --- | --- | --- | --- |
-| ロールあり（外す前） | 3 | 成功 | 1〜4秒 |
-| ロールを外してから83秒後まで | 7 | 成功 | 約3.5秒 |
-| ロールを外してから96秒後以降 | 3 | 拒否 | 1.7〜1.8秒 |
-| ロールを戻してから40秒後まで | 4 | 拒否 | 2.8〜3.0秒 |
-| ロールを戻してから53秒後以降 | 3 | 成功 | 3.3〜3.6秒 |
+| ロールあり（外す前） | 3 | 成功 | 成功 |
+| 外してから0〜42秒 | 5 | 成功 | 成功 |
+| 外してから53〜63秒 | 2 | 拒否 | 拒否 |
+| 外してから73秒 | 1 | 拒否 | 成功 |
+| 外してから84〜103秒 | 3 | 拒否 | 拒否 |
+| 戻してから0〜80秒 | 9 | 成功 | 拒否 |
+| 戻してから90〜111秒 | 3 | 成功 | 成功 |
 
-拒否の文面は次のとおりです。
+拒否の所要時間は `get` が0.4〜1.1秒、`query` が約1秒でした。成功した `query` は1.0〜1.9秒でした。
 
 :::details 拒否の文面（実行時の出力の抜粋。識別子は省略）
 ```text
-403 PERMISSION_DENIED. {'error': {'code': 403, 'message': "Permission 'aiplatform.reasoningEngines.get' denied on resource '//aiplatform.googleapis.com/projects/...
+403 PERMISSION_DENIED. {'error': {'code': 403, 'message': "Permission 'aiplatform.reasoningEngines.get' denied on resource '//aiplatform.googleapis.com/projects/<PROJECT>/locations/us-central1/reasoningEngines/<ID>' (or it may not exist). ...
+403 PERMISSION_DENIED. {'error': {'code': 403, 'message': "Permission 'aiplatform.reasoningEngines.query' denied on resource '//aiplatform.googleapis.com/projects/<PROJECT>/locations/us-central1/reasoningEngines/<ID>' (or it may not exist). ...
 ```
 :::
 
-拒否は検証用のスクリプトが呼び出し（`query`）の前に行うリソースの取得（`get`）で起きました。公式ドキュメントは `query` に必要な権限を `aiplatform.reasoningEngines.query` と書いています（[Manage agent access](https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/manage-agent-access.md.txt)）。`get` が `query` に必要とは書かれていないので、`query` 自体が拒否されたときの文面は、未確認です。呼び出しの間隔が約13秒なので、反映の遅れにはその分の幅があります。
-
 測定のあと Agent Runtime と Terraform のリソース12件を削除し、一覧で記事3の Agent Runtime、サービスアカウント、プロジェクトの IAM の付与がいずれも0件であることを確認しました。カスタムロールは削除済みの状態になり、同じ ID を7日間使えません。
 
-費用は公式の単価（Agent Compute が1 vCPU 時あたり0.085ドル、Agent Memory が1 GiB 時あたり0.009ドル、秒単位、ターン間の待機は課金なし）から、数分の利用で0.05ドル未満と見込んでいます。ビルドの費用は見込んでいません。請求の実績は確認できていません。
+費用は公式の単価（Agent Compute が1 vCPU 時あたり0.085ドル、Agent Memory が1 GiB 時あたり0.009ドル、Gemini 3.5 Flash-Lite、Cloud Build）から0.5ドル（約75円）以内と見込みました。請求の実績は確認できていません。
 
 ## 分かったこと
-ロールを外してから拒否に変わるまで、83〜96秒かかりました。この間は権限を取り消したあとも呼び出しが通りました。戻したときは40〜53秒で成功に戻りました。公式ドキュメントには IAM の変更は結果整合でポリシーの変更の反映は通常2分、7分以上かかることもあり、取り消したロールがしばらく使えることがあると書かれています（[Access change propagation](https://docs.cloud.google.com/iam/docs/access-change-propagation)）。今回の遅れはこの範囲に収まっています。業務で権限を取り消すときは効いたことを確かめる手順が要ります。
+ロールを外してから拒否に変わるまで50秒ほどかかり、この間は権限を取り消したあとも呼び出しが通りました。拒否に変わったあとにも `query` が1回成功したので、1回拒否されただけでは取り消しが効いたと判断できません。戻したときは `get` がすぐに成功し、`query` は90秒ほど拒否されました。操作によって反映の時刻が違う理由は未確認です。公式ドキュメントには IAM の変更は結果整合で、取り消したロールがしばらく使えることがあると書かれています。業務で権限を取り消すときは、時間を置いて複数回確かめる手順が要ります。
+
+反映までの時間は実行ごとに変わります。同じ構成で `get` だけを見た別の実行では、拒否に変わるまで83〜96秒、成功に戻るまで40〜53秒でした。
 
 拒否は `403 PERMISSION_DENIED` として、どの権限がどのリソースで拒否されたかを含む文面で返りました。ローカルの検証4では専門エージェントの失敗が成功の形のツールの結果で返りましたが、この検証では orchestrator を通していないので、同じ形で利用者に返るかは確かめていません。
 
@@ -712,7 +723,7 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 | セッションの保存先の書き込みがエラーなしで失われる | 5件とも `hang`。履歴が空になり、同じ呼び出しを繰り返す |
 | 呼び出し権限の剥奪（ローカル） | 専門エージェントを呼ぶ質問は即座にエラー。会話の続きと記憶は成功 |
 | 実モデルでの3種類の障害 | 想定15件のうち9件が一致。不一致のうち4件は失敗を言葉で伝えた回答を自動分類が `silent_wrong` と判定したもの。誤りを隠した回答は0件 |
-| クラウドで呼び出し元のロールを外す | 外してから96秒後に403。83秒後までは成功。戻して53秒後に成功に戻った |
+| クラウドで呼び出し元のロールを外す | 外してから53秒後に403。戻して `get` はすぐに、`query` は90秒後に成功に戻った |
 
 件数で想定を並べられる検証1（20件）、検証3（10件）、検証4（5件）、検証5（15件）の合計50件のうち、39件が一致し、11件が外れました。外れた11件は書き込みが失われる場合の5件と、実モデルの6件です。実モデルの6件のうち4件は自動分類の誤り、2件は UC-5 の結果の揺れによるものです。検証2は成功率の想定5つがいずれも80回の標準誤差の範囲に収まりました。
 
@@ -731,12 +742,12 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 - 専門エージェントの失敗が成功の形で返ると、利用者に失敗が伝わるかは文面次第です。実モデルは失敗を利用者向けの文面で伝えるので、自動で失敗を検出するときは特定の語に頼らず、失敗を構造化して返すことを検討する必要があります。
 - 書き込みがエラーなしで失われる障害は、エラーを出さずに応答が返らない状態になります。呼び出しの回数や時間の上限を ADK の既定（LLM 呼び出し500回）より小さく設ける必要があります。
 - 一部の呼び出しだけが失敗する場合、1回の質問が通る呼び出しの数が増えるほど成功率は下がります。専門エージェントを呼ぶ構成では、呼び出しの数を数えて成功率を見積もれます。
-- 権限の取り消しは、効くまでに1分半ほどかかりました。取り消した直後に呼び出しが通らなくなっているとは限りません。
+- 権限の取り消しは効くまでに50秒〜1分半ほどかかり、拒否のあとに1回成功することもありました。取り消しの直後や1回の拒否だけでは、呼び出しが通らなくなったと判断できません。
 - RAG では、障害を注入しなくても古い版や削除済みの文書をエラーなしで返す例が見つかりました。5本目で扱います。
 
 ## 検証対象外
 - A2A のタスクストアへの障害。注入点はありますが障害を与えていません。
-- 専門エージェントを A2A で Agent Runtime に出した構成。検証6はサンプルのエージェントで確認したので、orchestrator 経由でのクラウドの権限の剥奪と、呼び出し（`query`）の拒否の文面は検証対象外です。
+- 専門エージェントを A2A で Agent Runtime に出した構成。検証6はサンプルのエージェントで確認したので、orchestrator 経由でのクラウドの権限の剥奪は検証対象外です。
 - 実モデルでの、モデル呼び出しの失敗（429）。実モデルでは注入できません。
 - 実モデルでの、セッションの書き込みの喪失。LLM 呼び出しを繰り返し、費用が膨らむためです。
 - 実モデルでの記憶（UC-5）の比較。実モデルの記憶の引き出しが不安定で、比較できませんでした。
