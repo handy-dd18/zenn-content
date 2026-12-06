@@ -84,7 +84,7 @@ Agent Development Kit（ADK）は、Google が提供するエージェント開�
 ## 理解したこと
 - 再起動後に会話履歴やタスクが残るかは、保存先で決まります。インメモリに置くと、再起動のたびに会話を忘れますが、エラーは出ません。
 - 記憶は、保存できることと、検索で見つかることが別です。日本語では、保存されない、検索で見つからない、距離で区別されないという形で、保存先ごとに別の問題が出ました。使う言語の文で、複数の記憶を入れて確かめる必要があります。
-- Memory Bank は、会話の内容から記憶を生成します。同じ4つの文を記憶させて、最初の測定では4件、単独のランタイムでの再測定では3件と記録しています（再測定の生データは残っていません）。記憶に残ると想定した文が残らないことがあり、件数や特定の文が記憶になることは前提にできません。原因は確認していません（検証3）。
+- Memory Bank の記憶は、会話の内容から生成されます。Agent Runtime のサービスアカウントに必要な権限が足りないと、一部の文でバックグラウンドの生成が失敗し、API は成功を返すのに記憶にならない文が出ました。権限を足して測り直すと、4文とも記憶になり、再起動後も再デプロイ後も同じ4件が残りました（検証3）。
 
 <br>
 
@@ -151,6 +151,7 @@ LLM を呼ばない検証では、決まった応答を返すスタブのモデ�
 :::details 作成したクラウドのリソース
 - 実環境の Firestore: Terraform で `(default)` データベースを `us-central1` に作り、測定の後に削除しました。
 - Agent Runtime: リージョンは `us-central1`、インスタンス数は最小0・最大1にしました。測定の後に削除しています。
+- 検証3のランタイム: サービスアカウントを指定してデプロイしました。付けたロールは `roles/aiplatform.user`、`roles/cloudtrace.agent`、`roles/logging.logWriter`、`roles/monitoring.metricWriter`、`roles/serviceusage.serviceUsageConsumer` です。3-3 の再測定では、これに6つの権限を足した別のサービスアカウントを使い、測定の後にランタイムとサービスアカウントを削除しました。
 - 検証4: コードを持たない Agent Engine（Agent Runtime のリソース）を Terraform で2つ作り、測定の後に削除しました。
 :::
 
@@ -455,19 +456,117 @@ uv run python $S memories-after-redeploy   # 再デプロイの後
 ```
 :::
 
-### 単独のランタイムでの再測定
-別の操作が重なった影響を除くために、新しいランタイムを作り、ほかの操作を入れずに最初からやり直しました。想定は書き直さず、同じ3件を判定しています。作業記録では、3件とも結果と一致しました。
+### 記憶の生成が失敗する場合
+最初の測定とは別に、新しいデプロイで同じ操作を繰り返すと、書き込みの API が成功しているのに記憶にならない文が出ました。4つの文を記憶させる操作（`memory`）が途中で失敗したため、領収書の文を含めて5回の追加を実行しています。生成された記憶は昼食と通勤の2件で、2分以上待っても増えませんでした。
 
-| 操作 | 再測定の結果（作業記録） |
+ランタイムのログには、記憶にならなかった文に対応する時刻に、次のエラーが出ていました（プロジェクト番号は伏せています）。
+
+```text
+ERROR google_adk...vertex_ai_memory_bank_service: Background ingest_events task failed: 403 PERMISSION_DENIED.
+  Permission 'aiplatform.memories.generate' denied on resource 'projects/<N>/locations/us-central1/reasoningEngines/<ID>'
+```
+
+5回の追加のうち、領収書の2回と定例会議の1回でこのエラーが出て、昼食と通勤の2回は成功しました。記憶の生成は ADK の中でバックグラウンドに実行され、失敗は API の戻りには現れず、ランタイムのログにだけ残ります。
+
+同じ時期に、セッションの作成や質問が `FAILED_PRECONDITION` や `'str' object has no attribute 'get'` で失敗することもありました。後者は、SDK がエラーの応答を文字列のまま受け取って落ちるもので、本当のエラーはランタイムのログにありました。ログには `aiplatform.sessions.get`、`aiplatform.sessions.create`、`aiplatform.sessionEvents.append`、`aiplatform.sessionEvents.list`、`aiplatform.memories.retrieve` の権限拒否が出ています。
+
+### 原因の確認
+拒否された権限を調べると、ランタイムが使うサービスアカウントのロール `roles/aiplatform.user` には、これらの権限が含まれていませんでした。Google が管理するサービスエージェント用のロール `roles/aiplatform.reasoningEngineServiceAgent` には、すべて含まれています。
+
+:::details 権限がロールに含まれるかの確認
+```bash
+gcloud iam roles describe roles/aiplatform.user --format=json \
+  | python3 -c "import json,sys; p=json.load(sys.stdin)['includedPermissions']; \
+print([x for x in p if 'ession' in x or 'emories' in x])"
+# 結果: aiplatform.sessions.run などだけ。sessions.get、sessionEvents.append、memories.generate などは含まれない
+```
+:::
+
+不足していた権限が原因かを確かめるために、同じランタイムで、権限を付ける前と後を比べました。実験用のサービスアカウント（`roles/aiplatform.user` などは元と同じ）を指定したランタイムを新しく作り、次の操作を1回として8回繰り返しました。
+
+1. セッションを作る
+2. セッションを取得する
+3. 「こんにちは」と質問する（`PreloadMemoryTool` が記憶を検索する）
+
+その後、次の6つの権限だけを持つカスタムロールを作ってサービスアカウントに付け、ランタイムを再デプロイせずに同じ操作を8回繰り返しました。
+
+- `aiplatform.sessions.get`
+- `aiplatform.sessions.create`
+- `aiplatform.sessionEvents.list`
+- `aiplatform.sessionEvents.append`
+- `aiplatform.memories.retrieve`
+- `aiplatform.memories.generate`
+
+| 条件 | 操作の数 | 失敗した操作 | ログの権限エラー |
+| --- | --- | --- | --- |
+| 6つの権限なし | 22 | 3 | 3行（`sessions.create` 1、`sessionEvents.append` 2） |
+| 6つの権限あり | 24 | 0 | なし |
+
+権限なしの1回目は、セッションの作成で失敗したため、後の2操作を実行していません（操作の数が22になります）。
+
+:::details 権限を足した手順と確認の結果
+```bash
+gcloud iam roles create labA01SessionsMemory --project=<PROJECT_ID> \
+  --title="lab a01 sessions memory experiment" \
+  --permissions=aiplatform.sessions.get,aiplatform.sessions.create,aiplatform.sessionEvents.list,aiplatform.sessionEvents.append,aiplatform.memories.retrieve,aiplatform.memories.generate
+gcloud projects add-iam-policy-binding <PROJECT_ID> \
+  --member=serviceAccount:<サービスアカウント> \
+  --role=projects/<PROJECT_ID>/roles/labA01SessionsMemory --condition=None
+```
+
+```text
+# 権限なし（失敗した操作のみ）
+create: FAILED_PRECONDITION / ask: AttributeError: 'str' object has no attribute 'get'（2回）
+# 権限あり
+{'create': 'ok', 'get': 'ok', 'ask': 'ok'}  × 8
+```
+:::
+
+権限を足すと、失敗が消えました。足りなかった権限が、失敗の原因だと判断しました。ただし、権限が足りないのに大半の呼び出しが通る理由は、確認していません。以前の作業記録にある「4文が3件になった」「記憶の生成が3つ目の文から0件になった」「デプロイ直後に `sessions.create` が断続的に失敗した」も、同じ原因の可能性が高いと考えています。ただし、これらの生データは残っていないため、確かめられません。
+
+### 権限を足した再測定
+権限を足したサービスアカウントで、最初から測り直しました。実験用のランタイムを新しく作り、権限を足した状態で、次の手順で実行しています。
+
+1. セッションを作り、合言葉を伝える（`seed`）
+2. 4つの文を、1文ずつ別のセッションで記憶に生成させる（`memory`）
+3. 記憶の数が変わらなくなるまで、30秒おきに一覧を取得する
+4. 何も送らずに約15分待つ（停止はログで確認）
+5. 再起動後に、セッションの取得、合言葉の質問、記憶の一覧、言い換えの質問をする
+6. 同じランタイムを再デプロイし、同じ確認をする
+
+事前の想定は、前の表と同じ3件です。3件とも結果と一致しました。
+
+| 操作 | 結果 |
 | --- | --- |
-| 停止前に記憶を一覧で取得 | 3件（領収書、昼食、通勤） |
-| 再起動後に記憶を一覧で取得 | 停止前と同じ3件 |
-| 再デプロイ後に記憶を一覧で取得 | 停止前と同じ3件 |
+| 4文を記憶に生成 | 4文とも成功。記憶は4件で、すべて英語の文 |
+| 再起動後に記憶を一覧で取得 | 停止前と同じ4件 |
+| 再デプロイ後に記憶を一覧で取得 | 停止前と同じ4件 |
 | 再起動後の新しいセッションで言い換えて質問 | 答えに「会社名」を含む |
+| 再起動後・再デプロイ後のセッション | 2件（合言葉の質問の後は4件）、再デプロイ後も4件。別の `user_id` では `FAILED_PRECONDITION` |
 
-再測定では、同じ4つの文を記憶させても、記憶は3件になり、定例会議の文は記憶になりませんでした。書き込みの API は4文とも成功しています。最初の測定は4件だったので、どの文が記憶になるかは、生成のたびに変わりうると考えています。ただし、原因は確認していません。
+ランタイムのログには、権限エラーも `Background ingest_events task failed` も出ませんでした。停止のログ（`Shutting down`）の後に、起動し直した別のプロセスが応答しています。
 
-再測定の JSON は、手元に保存されていません。上の表は、測定したときの作業記録によるもので、本文に抜粋を載せられるのは最初の測定だけです。
+生成された記憶は、日本語の文を英語の文にしたものです。最初の測定では通勤の1件だけが英語でした。
+
+:::details 結果の JSON（抜粋）
+```json
+{
+  "memories_before": {
+    "facts": [
+      "I commute by bicycle and only use the bus on rainy days.",
+      "I dislike spicy food, so I always choose to eat udon for lunch.",
+      "I have a regular meeting every Tuesday afternoon and reserve a small meeting room.",
+      "When on a business trip to Osaka, I make sure to get the accommodation receipt addressed to my company."
+    ],
+    "answer": "大阪に出張する際は、会社の宛名で宿泊の領収書（レシート）をもらうようにしていました。"
+  },
+  "memories_after_restart":  {"facts": "停止前と同じ4件", "answer": "過去の会話によると、大阪に出張する際は、宿泊施設のレシートを会社宛て（会社名義）でもらうようにしています。"},
+  "memories_after_redeploy": {"facts": "停止前と同じ4件", "answer": "過去の会話によると、大阪に出張する際は、会社宛ての宿泊レシートをもらうようにしていました。"}
+}
+```
+:::
+
+再デプロイ後の答えには、判定の基準にした「会社名」の文字列は含まれていませんが、会社宛てという同じ内容を答えています。最初の測定では、再デプロイ後の1回目が「分かりません」でした。今回は1回目から答えています。
 
 ## 3-4 Memory Bank の言い換え検索
 ### 手順
@@ -486,6 +585,15 @@ uv run python $S memories-after-redeploy   # 再デプロイの後
 | 4 | 通勤（英語） | 1.0463 |
 
 日本語の3件は、距離が同じです。後から「通勤の方法」「昼食の好み」「量子力学」で検索しても、同じ値でした。一方で、英語の質問「how do I commute to work」では、英語の通勤の記憶が距離0.8433で1位になりました（ここまでの追加の検索は、想定なしです）。
+
+権限を足した再測定でも、同じ言い換えの質問で検索しました。記憶は4件とも英語だったため、距離は一律にはならず、領収書の記憶は2位でした。「領収書の宛名」で検索しても、同じ順位と距離でした。
+
+| 順位 | 記憶 | 距離 |
+| --- | --- | --- |
+| 1 | 昼食（英語） | 1.0061 |
+| 2 | 領収書（英語） | 1.0078 |
+| 3 | 通勤（英語） | 1.0488 |
+| 4 | 定例会議（英語） | 1.0593 |
 
 :::details 結果の JSON（抜粋）
 ```json
@@ -596,11 +704,12 @@ terraform -chdir=articles/01-base-and-state/infra destroy
 | マネージドの会話履歴 | インスタンスの再起動後も再デプロイ後も残る |
 | Firestore（実環境）の会話履歴と記憶 | 再起動後も残る（記憶は英語の文のみ） |
 | Memory Bank の記憶 | 再起動後も再デプロイ後も残る |
+| Memory Bank の記憶の生成 | サービスアカウントに6つの権限が足りないと、API が成功しても記憶にならない文が出る。権限を足すと4文とも生成された |
 | インメモリの記憶の日本語検索 | 区切り記号の間の塊が一致しないと見つからない |
 | Firestore の記憶の日本語検索 | 英字のない文は保存されない |
 | Memory Bank の日本語検索 | 既定のモデルでは距離が区別されず、多言語のモデルでは区別される |
 
-事前の想定は36件のうち34件が当たりました。外れた2件は、どちらも日本語の記憶の検索です。検証3の想定のうち1件（再デプロイ後の質問）は、最初の測定では1回目が外れ、単独のランタイムでの再測定では当たりました。この1件は再測定の結果で数えています。
+事前の想定は36件のうち34件が当たりました。外れた2件は、どちらも日本語の記憶の検索です。
 
 ## 自分の理解
 会話履歴と記憶は、保存先によって、再起動後の残り方も日本語での扱いも違います。外れた想定は、どちらも日本語の記憶の検索でした。「保存できて、検索の API が成功する」ことと、「目的の記憶が見つかる」ことは別だと理解しました。記憶を使うときは、使う言語の文で、複数の記憶を入れて確かめる必要があります。
@@ -612,9 +721,9 @@ terraform -chdir=articles/01-base-and-state/infra destroy
 - 日本語で記憶を使う場合は、保存できることとは別に、検索で目的の記憶が上位になるかを確かめる必要があります。複数の記憶を入れて確かめないと、1件が返るだけで動いているように見えます。
 - 検索は、無関係な記憶も返すことがあります。距離による絞り込みが必要かどうかは、今回確かめていません。
 - 埋め込みモデルは、Memory Bank を作るときに指定しました。作成後に変更できるかは確かめていません。
-- デプロイ直後は、セッションの作成が権限エラー（`aiplatform.sessions.create`）で断続的に失敗しました。時間をおいて再実行すると通りました。
-- 同じ文を記憶させても、生成される記憶は毎回同じとは限りません。4文を記憶させて、最初の測定は4件、単独のランタイムでの再測定は3件でした。件数が一致することを前提にした確認は書けません。
-- 別のデプロイでは、記憶の生成が3つ目の文から失敗し続け（エラーは `aiplatform.sessions.get` の権限拒否）、記憶が0件のままになったことが1回ありました。新しいデプロイでやり直すと成功し、原因は確認していません。この失敗の記録も、作業記録によるものです。
+- Agent Runtime で Sessions と Memory Bank を使うときは、ランタイムのサービスアカウントに、`roles/aiplatform.user` のほかに、検証3の6つの権限が必要でした。足りないと、一部の呼び出しだけが403で失敗します。クライアントには `FAILED_PRECONDITION` や `AttributeError` として見えるため、ランタイムのログで本当のエラーを確認します。
+- 記憶の生成は、権限エラーなどで失敗しても、`async_add_session_to_memory` は成功を返します。生成された記憶を一覧で取得するか、ランタイムのログで `Background ingest_events task failed` を確認する必要があります。
+- Memory Bank は、日本語の文を英語の文にして記憶することがありました。日本語の質問で検索したときの距離にも影響します。
 
 今回確かめていないことは次のとおりです。
 
