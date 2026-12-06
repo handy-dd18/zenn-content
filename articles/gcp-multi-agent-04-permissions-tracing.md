@@ -8,7 +8,7 @@ published: false
 # はじめに
 本記事は、Agent Development Kit（ADK）でマルチエージェントを作って学ぶ中で、権限をエージェント単位に分ける方法と、1つの問い合わせが複数のエージェントを通る様子を Cloud Trace で追う方法を、動かして確認する記録です。
 
-ローカルで確認できる部分（トレースが A2A のプロセスをまたいでつながるか）は確認しました。クラウドが必要な部分（権限の剥奪と Cloud Trace の画面、Agent Gateway）は未確認で、下の「確認すること」の「状況」列に区別して書いています。検証に使ったコードと予測は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
+ローカルで確認できる部分（トレースが A2A のプロセスをまたいでつながるか）は確認しました。クラウドでは、1 つのエージェントが Cloud Trace に出ることを、Cloud Trace API の一覧で確認しました。コンソールの画面の確認（Cloud Trace、Agent Gateway）は未完了です。権限の剥奪と、複数のエージェントを通る 1 本のトレースも未確認です。状況は下の「確認すること」の「状況」列に区別して書いています。検証に使ったコードと予測は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
 
 本記事は ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解していくシリーズの4本目です。
 
