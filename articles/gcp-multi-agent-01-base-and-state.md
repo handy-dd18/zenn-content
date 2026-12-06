@@ -321,7 +321,6 @@ resource "google_vertex_ai_reasoning_engine" "memory_bank" {
 
 - 記憶の件数が多い場合の検索の精度
 - 多言語の埋め込みモデルを指定した Memory Bank をエージェントに組み込んだ場合の動き
-- Sessions と Memory Bank の料金（少額と見込み、金額は記録していません）
 
 <br>
 
