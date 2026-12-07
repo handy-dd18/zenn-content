@@ -84,7 +84,7 @@ SA、ロール、カスタムロール、スパン、トレース、Agent Gatewa
 
 - 「ロールを外す」は `terraform apply` で SA へのロールの付与を削除することです。`agent_invoker` はエージェントを呼ぶ権限のカスタムロール、`cloudtrace.agent` はトレースを書き込む既定のロールを指します。
 - 検証4ではランタイムのログに `resourcemanager.projects.get` の `PermissionDenied` が出ていましたが、トレースは出ました（[4-4](#4-4-3台のトレース)）。
-- Cloud Trace はコンソールの画面ではなく、全ページを読む Cloud Trace API の一覧で確認しました。画面での確認は未完了です。確認できなかった項目は[まとめ](#検証で確認できなかったこと)に並べました。
+- Cloud Trace の本数とつながり方は、全ページを読む Cloud Trace API の一覧で確認しました。コンソールの画面では一部のトレースだけを開いて確認しています（[3-1](#3-1-テレメトリを有効にした1台のトレース)、[4-4](#4-4-3台のトレース)）。確認できなかった項目は[まとめ](#検証で確認できなかったこと)に並べました。
 - 検証4は本物の LLM の確認（[4-3](#4-3-本物の-llm-の返事)）だけが Gemini で、ほかはスタブモデルです。
 
 ## 理解したこと
@@ -160,7 +160,8 @@ ADK は LLM を使って問い合わせに答えるエージェントを、Pytho
 | トレースが A2A のプロセスをまたいでつながるか | 手元 | 検証1 |
 | ロールを外したときの失敗の仕方 | Google Cloud | 検証2、検証4 |
 | Agent Runtime からトレースが出る条件 | Google Cloud | 検証3、検証4 |
-| Cloud Trace と Agent Gateway のコンソール画面での確認 | Google Cloud | 未完了（操作できる環境がなかった。Cloud Trace は API の一覧で、Agent Gateway は `gcloud` で代わりに確認した） |
+| Cloud Trace のコンソール画面での見え方 | Google Cloud | 検証3、検証4（一部のトレースだけ） |
+| Agent Gateway のコンソール画面での確認 | Google Cloud | 未完了（`gcloud` で代わりに確認した） |
 | セッションと記憶の操作に必要な権限 | Google Cloud | 検証2（API を直接呼んで確認） |
 
 :::details 作成した Google Cloud のリソース
@@ -391,7 +392,7 @@ Agent Runtime 上の1台のエージェントが、Cloud Trace にスパンを�
 ### 手順
 検証2と同じ `sample_agent` を、ドキュメントに従い、デプロイ時の環境変数 `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=true` を付けてデプロイし、問い合わせを2回送りました。この環境変数は Agent Runtime が予約した接頭辞（`GOOGLE_CLOUD_AGENT_ENGINE`）を持ちます。リポジトリのデプロイ用の設定は、予約された変数を通常は拒否するので、この1つだけを `RUNTIME_ENABLE_TELEMETRY=true` で付けられるようにしました。
 
-トレースの確認はコンソールの画面ではなく、Cloud Trace API の一覧で行いました。画面を操作できる環境がなかったためです。この API は条件に合うトレースがない場合でも、空のページと次のページのトークン（`nextPageToken`）を返すことがあります。トレースが見つからないと判断する前に、トークンがなくなるまで全ページを読む必要があります。
+トレースの本数とスパンは Cloud Trace API の一覧で確認し、あとから1本をコンソールの Trace エクスプローラで開きました。この API は条件に合うトレースがない場合でも、空のページと次のページのトークン（`nextPageToken`）を返すことがあります。トレースが見つからないと判断する前に、トークンがなくなるまで全ページを読む必要があります。
 
 :::details 実行したコマンド
 ```bash
@@ -407,7 +408,9 @@ uv run python -m experiments.a04_runtime traces --since 2026-12-06T12:30:00Z
 :::
 
 ### 結果
-問い合わせを2回送ると、根が `POST /api/stream_reasoning_engine` の、8スパンのトレースが2本出ました。スパンには `invoke_workflow`、`invoke_agent`、`generate_content`、`execute_tool` が含まれていました。
+問い合わせを2回送ると、一番上が `POST /api/stream_reasoning_engine` の、8スパンのトレースが2本出ました。スパンには `invoke_workflow`、`invoke_agent`、`generate_content`、`execute_tool` が含まれていました。
+
+Trace エクスプローラで1本を開くと、根の位置には「（スパン ID … がありません）」と表示され、その下に `POST /api/stream_reasoning_engine` がありました。API の値でも、このスパンの親のスパンは同じトレースの中にありません。親のスパンがない理由は確認していません。`invoke_agent` などのスパンには「生成AI」の印が付いていました。
 
 ### 分かったこと
 テレメトリを有効にして Agent Runtime に出した1台は、Cloud Trace にトレースを出します。
@@ -616,6 +619,8 @@ uv run python -m experiments.a04_runtime traces --since 2026-12-06T14:27:46Z
 
 環境変数のみの構成では orchestrator のトレースに `invoke_agent policy_agent` や `invoke_agent status_agent` のスパンがありますが、これは orchestrator のプロセスが専門エージェントを呼ぶクライアント側のスパンです。専門エージェント自身のスパンは別のトレースにありました。計装を足した構成では UC-3 のトレース1本に、orchestrator、`policy_agent`、`status_agent` の3つのリソースのスパンが入りました。
 
+コンソールの Trace エクスプローラでも、4本のトレースを開きました。詳細画面には名前、サービス/ワークロード（数字の ID）、タイムラインの列があります。環境変数のみの構成の UC-3 では、orchestrator のトレース（91スパン）とは別に、2つの専門エージェントのトレース（各76スパン）を開けました。サービス/ワークロードの ID は3本で互いに異なっていました。計装を足した構成の UC-3 のトレースは249スパンと表示されました。ただし画面で見たのは先頭の部分だけで、3つのエージェントが1つの階層につながる様子は画面では確認していません。環境変数のみの構成の `invoke_agent` の下の表示も未確認です。
+
 ランタイムのログには3台とも、起動時に `resourcemanager.projects.get` の `PermissionDenied` が出ていました（`telemetry_utils.py` の `_get_project`）。トレースは出続けたので、トレースの出力は止まりませんでした。この権限が必要な理由は公式ドキュメントでは確認していません。
 
 :::details ランタイムのログ（抜粋。プロジェクト ID は置き換えた）
@@ -652,7 +657,7 @@ Agent Runtime の3台は環境変数でテレメトリを有効にするだけ�
 
 | 項目 | 確認していない理由 |
 | --- | --- |
-| Cloud Trace のコンソール画面での見え方 | 画面を操作できる環境がなかった。API の一覧で代わりに確認した |
+| Trace エクスプローラで見た3台のトレースの階層全体と、`invoke_agent` の下の表示 | 画面では先頭の部分だけを見た。つながり方は API の値で確認した |
 | Agent Gateway が使えるか | ドキュメントでは[2026年6月22日に GA](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)。`gcloud` で一覧すると、Network Services API が有効でなく権限エラーになった。API の有効化は共有のインフラの範囲なので、行っていない |
 | ADK を動かしたときに `state_user` の8権限で足りるか | API を直接呼んで確認した。エージェントからの利用では確認していない |
 | ほかのモデルや多くの回数で 403 の返事がどうなるか | Gemini 3.5 Flash-Lite で9回だけ確認した |
@@ -688,4 +693,4 @@ Agent Runtime の3台は環境変数でテレメトリを有効にするだけ�
 # おわりに
 権限の分離はエージェントごとに SA を作るだけでは終わらず、既定のロールがまとめて持つ権限を分ける作業が要ることが分かりました。ロールを外したときの失敗は、利用者に返る応答では成功に見えます。トレースは既定ではエージェントごとに別々で、トレースの文脈を渡す計装を足すと、1本につながりました。
 
-コンソール画面での確認はまだ行っていません。
+コンソール画面では一部のトレースだけを確認しました。3台のトレースの階層全体は、画面ではまだ見ていません。
