@@ -622,7 +622,9 @@ uv run python -m experiments.a04_runtime traces --since 2026-12-06T14:27:46Z
 
 環境変数のみの構成では orchestrator のトレースに `invoke_agent policy_agent` や `invoke_agent status_agent` のスパンがありますが、これは orchestrator のプロセスが専門エージェントを呼ぶクライアント側のスパンです。専門エージェント自身のスパンは別のトレースにありました。計装を足した構成では UC-3 のトレース1本に、orchestrator、`policy_agent`、`status_agent` の3つのリソースのスパンが入りました。
 
-コンソールの Trace エクスプローラでも、4本のトレースを開きました。詳細画面には名前、サービス/ワークロード（数字の ID）、タイムラインの列があります。開いた4本で読み取った数字は、API のスパンのラベル `service.name` と、`cloud.resource_id` の末尾にある Agent Runtime のリソース ID に一致しました。つまりこの列で、どのエージェントのスパンかを見分けられます。環境変数のみの構成の UC-3 では、orchestrator のトレース（91スパン）とは別に、2つの専門エージェントのトレース（各76スパン）を開けました。3本の ID は互いに異なり、それぞれ orchestrator、`policy_agent`、`status_agent` のリソース ID でした。計装を足した構成の UC-3 のトレースは249スパンと表示されました。ただし画面で見たのは先頭の部分だけで、3つのエージェントが1つの階層につながる様子は画面では確認していません。環境変数のみの構成の `invoke_agent` の下の表示も未確認です。
+コンソールの Trace エクスプローラでも、4本のトレースを開きました。詳細画面には名前、サービス/ワークロード（数字の ID）、タイムラインの列があります。開いた4本で読み取った数字は、API のスパンのラベル `service.name` と、`cloud.resource_id` の末尾にある Agent Runtime のリソース ID に一致しました。つまりこの列で、どのエージェントのスパンかを見分けられます。環境変数のみの構成の UC-3 では、orchestrator のトレース（91スパン）とは別に、2つの専門エージェントのトレース（各76スパン）を開けました。3本の ID は互いに異なり、それぞれ orchestrator、`policy_agent`、`status_agent` のリソース ID でした。計装を足した構成の UC-3 のトレースは249スパンと表示されました。グラフ表示は大きく、見えた範囲では根から `a2a.server` の階層を経て `invoke_workflow orchestrator` につながっていました。3つのエージェントが1つの階層につながる様子は、画面では確認していません。
+
+環境変数のみの構成の orchestrator のトレースを `invoke_agent` で検索すると、3スパンが該当しました。`invoke_agent orchestrator` の下には `execute_tool policy_agent` と `execute_tool status_agent` があり、その先は `invoke_workflow`、`invoke_agent` と続きます。専門エージェントの `invoke_agent` の下にあるのは、`a2a.client.transports.rest` のスパン3件と `a2a.server.tasks.task_manager` のスパン1件だけで、専門エージェント側の処理はありませんでした。見えた行のサービス/ワークロードは、すべて orchestrator の ID でした。
 
 ランタイムのログには3台とも、起動時に `resourcemanager.projects.get` の `PermissionDenied` が出ていました（`telemetry_utils.py` の `_get_project`）。トレースは出続けたので、トレースの出力は止まりませんでした。この権限が必要な理由は公式ドキュメントでは確認していません。
 
@@ -660,7 +662,7 @@ Agent Runtime の3台は環境変数でテレメトリを有効にするだけ�
 
 | 項目 | 確認していない理由 |
 | --- | --- |
-| Trace エクスプローラで見た3台のトレースの階層全体と、`invoke_agent` の下の表示 | 画面では先頭の部分だけを見た。つながり方は API の値で確認した |
+| Trace エクスプローラで見た、3台が1本になったトレースの階層全体 | 画面では一部の範囲だけを見た。つながり方は API の値で確認した |
 | Agent Gateway を作成して通信を通せるか | ドキュメントでは[2026年6月22日に GA](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)。一覧の取得までを確認した。必要な API のうち4つを有効にしておらず、ゲートウェイは作っていない。コンソール画面は一覧の表示までを確認した |
 | ADK を動かしたときに `state_user` の8権限で足りるか | API を直接呼んで確認した。エージェントからの利用では確認していない |
 | ほかのモデルや多くの回数で 403 の返事がどうなるか | Gemini 3.5 Flash-Lite で9回だけ確認した |
@@ -696,4 +698,4 @@ Agent Runtime の3台は環境変数でテレメトリを有効にするだけ�
 # おわりに
 権限の分離はエージェントごとに SA を作るだけでは終わらず、既定のロールがまとめて持つ権限を分ける作業が要ることが分かりました。ロールを外したときの失敗は、利用者に返る応答では成功に見えます。トレースは既定ではエージェントごとに別々で、トレースの文脈を渡す計装を足すと、1本につながりました。
 
-コンソール画面では一部のトレースだけを確認しました。3台のトレースの階層全体は、画面ではまだ見ていません。
+コンソール画面では一部のトレースだけを確認しました。3台が1本になったトレースの階層全体は、画面ではまだ見ていません。
