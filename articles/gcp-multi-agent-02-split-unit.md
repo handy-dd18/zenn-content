@@ -584,9 +584,10 @@ uv run python -u -m experiments.runtime_measure chain --pattern XYXYX --wait 100
 - カスタムコンテナでの A2A の公開
 - クラウドでの DB 版のタスクストアの動作と、メモリ版との比較
 - `event_stream` を渡した構成での再購読
-- GE App への登録
 - 検証2〜5が実モデルでも同じ結果になるか
 - orchestrator も Agent Runtime に置いた構成で A2A のタイムアウトがどう働くか
+
+Gemini Enterprise アプリ（GE App）への登録は個人では用意が難しいため、本記事の検証の対象外です。
 :::
 
 <br>
