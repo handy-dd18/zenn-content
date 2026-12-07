@@ -78,7 +78,7 @@ SA、ロール、カスタムロール、スパン、トレース、Agent Gatewa
 | 検証4（Google Cloud） | 同じ条件で本物の LLM（Gemini 3.5 Flash-Lite） | 9回すべて HTTP 200、`COMPLETED`。情報を取得できなかったことを伝える返事 |
 | 検証4（Google Cloud） | 3台のトレース（環境変数でテレメトリを有効にしただけ） | 3台ともトレースが出る。エージェントごとに別のトレースで、複数のエージェントにまたがるものは0本 |
 | 検証4（Google Cloud） | httpx の計装のパッケージを足す | orchestrator と専門エージェントにまたがる1本のトレースになる（UC-3 は3台、249スパン） |
-| Agent Gateway | ドキュメントと `gcloud` | ドキュメントでは2026年6月22日に GA。Network Services API を有効にすると、ゲートウェイの一覧は取得できる（0件）。作成と通信は未確認 |
+| Agent Gateway | ドキュメントと `gcloud` | ドキュメントでは2026年6月22日に GA。Network Services API を有効にすると、ゲートウェイの一覧は取得できる（0件）。コンソールの一覧も空。作成と通信は未確認 |
 
 表の補足は次のとおりです。
 
@@ -86,6 +86,7 @@ SA、ロール、カスタムロール、スパン、トレース、Agent Gatewa
 - 検証4ではランタイムのログに `resourcemanager.projects.get` の `PermissionDenied` が出ていましたが、トレースは出ました（[4-4](#4-4-3台のトレース)）。
 - Cloud Trace の本数とつながり方は、全ページを読む Cloud Trace API の一覧で確認しました。コンソールの画面では一部のトレースだけを開いて確認しています（[3-1](#3-1-テレメトリを有効にした1台のトレース)、[4-4](#4-4-3台のトレース)）。確認できなかった項目は[まとめ](#検証で確認できなかったこと)に並べました。
 - Agent Gateway は2026年12月8日に Network Services API（`networkservices.googleapis.com`）を有効にして、`gcloud network-services agent-gateways list` を `us-central1` と `global` で実行しました。このとき `edgecache.googleapis.com` も有効になりました。[設定のドキュメント](https://docs.cloud.google.com/gemini-enterprise-agent-platform/govern/gateways/set-up-agent-gateway)が最低限必要とする API は `compute`、`networksecurity`、`networkservices`、`iam`、`iap`、`agentregistry` の6つで、このプロジェクトでは `compute`、`networksecurity`、`iap`、`agentregistry` が有効ではありません。そのため、ゲートウェイは作成していません。
+- コンソールの「ゲートウェイ」の画面は表示され、一覧は空でした。列は名前、管理対象アクセスパス、場所、作成日で、「ゲートウェイを追加」のリンクがあります。「プラットフォームのすべての機能にアクセスするには、API を有効化してください。」という表示も出ていました。どの API を指すかは確認していません。有効化と追加の操作はしていません。
 - Agent Gateway の料金は[料金ページ](https://cloud.google.com/products/gemini-enterprise-agent-platform/pricing)によると、Agent-to-Anywhere（エージェントから外への通信）では、処理した API 呼び出しか認可のリクエスト15,000件が、Agent Compute の1 vCPU 時間（0.085ドル）に相当します。通信のないゲートウェイや、ほかの方式の料金は、このページの Agent Gateway の記述からは確認できませんでした。
 - 検証4は本物の LLM の確認（[4-3](#4-3-本物の-llm-の返事)）だけが Gemini で、ほかはスタブモデルです。
 
@@ -163,7 +164,7 @@ ADK は LLM を使って問い合わせに答えるエージェントを、Pytho
 | ロールを外したときの失敗の仕方 | Google Cloud | 検証2、検証4 |
 | Agent Runtime からトレースが出る条件 | Google Cloud | 検証3、検証4 |
 | Cloud Trace のコンソール画面での見え方 | Google Cloud | 検証3、検証4（一部のトレースだけ） |
-| Agent Gateway の一覧の取得 | Google Cloud | `gcloud` で確認（コンソール画面と作成は未確認） |
+| Agent Gateway の一覧の取得 | Google Cloud | `gcloud` とコンソール画面で確認（作成は未確認） |
 | セッションと記憶の操作に必要な権限 | Google Cloud | 検証2（API を直接呼んで確認） |
 
 :::details 作成した Google Cloud のリソース
@@ -660,7 +661,7 @@ Agent Runtime の3台は環境変数でテレメトリを有効にするだけ�
 | 項目 | 確認していない理由 |
 | --- | --- |
 | Trace エクスプローラで見た3台のトレースの階層全体と、`invoke_agent` の下の表示 | 画面では先頭の部分だけを見た。つながり方は API の値で確認した |
-| Agent Gateway を作成して通信を通せるか | ドキュメントでは[2026年6月22日に GA](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)。一覧の取得までを確認した。必要な API のうち4つを有効にしておらず、ゲートウェイは作っていない。コンソール画面も未確認 |
+| Agent Gateway を作成して通信を通せるか | ドキュメントでは[2026年6月22日に GA](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)。一覧の取得までを確認した。必要な API のうち4つを有効にしておらず、ゲートウェイは作っていない。コンソール画面は一覧の表示までを確認した |
 | ADK を動かしたときに `state_user` の8権限で足りるか | API を直接呼んで確認した。エージェントからの利用では確認していない |
 | ほかのモデルや多くの回数で 403 の返事がどうなるか | Gemini 3.5 Flash-Lite で9回だけ確認した |
 
