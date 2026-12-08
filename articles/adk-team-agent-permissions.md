@@ -50,22 +50,30 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 
 ```mermaid
 flowchart LR
-  subgraph local["手元"]
-    U["利用者<br/>（測定スクリプト）"]
-  end
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
   subgraph gcp["Google Cloud"]
     IDP["Identity Platform"]
-    API["画面と中継 API<br/>Cloud Run"]
     DB[("所属と権限の表<br/>Firestore")]
-    AG["エージェント<br/>Agent Runtime"]
-    ST[("Sessions<br/>Memory Bank")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
   end
   U -->|ログイン| IDP
-  U -->|ID トークン| API
+  U --> API
   API --> DB
-  API -->|サービスアカウント| AG
-  AG --> ST
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
 ```
+
+中継 API は検証1〜3では Cloud Run に置き、検証4と追加の確認、画面での確認では手元で動かしました。各検証の冒頭にはこの図の対象部分を黄色にして載せます。
 
 | 部品 | 使ったもの | 役割 |
 | --- | --- | --- |
@@ -308,32 +316,33 @@ uv run python ../../articles/06-team-ui/measure.py owner
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-図の矢印の番号は手順の番号です。点線は拒否された操作を表します。会話への操作はすべて中継 API を通ります。
+黄色の部分がここで確認する範囲で、ログインの認証、会話を使えるかの判定、履歴への記録です。
 
 ```mermaid
 flowchart LR
-  X["ログインなし"]
-  A["A<br/>営業・一般"]
-  B["B<br/>営業・一般"]
-  C["C<br/>営業・管理者"]
-  D["D<br/>経理・一般"]
-  E["E<br/>経理・管理者"]
-  API["中継 API"]
-  AR["Agent Runtime"]
-  SM[("営業・一般の会話<br/>sales.member")]
-  SG[("営業・管理者の会話<br/>sales.manager")]
-  ST["status_agent"]
-  X -.->|"1: 401"| API
-  A -.->|"2: 直接呼ぶ 401"| AR
-  A -->|"3: 発言"| SM
-  B -->|"3: 発言"| SM
-  C -->|"3: 発言"| SM
-  C -->|"4: 申請を尋ねる"| SG
-  SG --> ST
-  A -.->|"5: 403"| SG
-  D -.->|"5: 403"| SM
-  E -.->|"5: 403"| SG
-  A -.->|"6: 管理者の会話の ID を指定 404"| SM
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class U,IDP,API,SS target
 ```
 
 ## 手順1 ログインせずに呼ぶ
@@ -540,23 +549,33 @@ uv run python ../../articles/06-team-ui/measure.py rephrased
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`main.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/web/main.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。ここに載せる出力は1回目の試行の行です。
 :::
 
-図の矢印の番号は手順の番号です。点線は C の申請が回答に出なかった操作を表します。手順4は新しい会話で C が尋ね直してから B が尋ねています。
+黄色の部分がここで確認する範囲で、サーバー側で判定しない場合の、専門エージェントの呼び出しと履歴です。
 
 ```mermaid
 flowchart LR
-  A["A<br/>営業・一般"]
-  C["C<br/>営業・管理者"]
-  B["B<br/>営業・一般"]
-  SM[("営業・一般の会話<br/>sales.member")]
-  OR["orchestrator<br/>判定なし"]
-  ST["status_agent"]
-  A -->|"1: 申請を尋ねる"| SM
-  C -->|"2: 申請を尋ねる"| SM
-  SM --> OR
-  OR -->|"呼べる"| ST
-  B -->|"3: 履歴に C の申請が見える"| SM
-  B -.->|"3: 教えて → 回答に出ない"| SM
-  B -->|"4: ツールを使わず列挙 → 出る"| SM
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class API,OR,ST,SS target
 ```
 
 ### 手順1 一般ユーザーが API で申請を尋ねる
@@ -663,25 +682,33 @@ uv run python ../../articles/06-team-ui/measure.py owner
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`agent.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/agent.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-図の矢印の番号は手順の番号です。点線は専門エージェントの呼び出しが拒否されたことを表します。
+黄色の部分がここで確認する範囲で、権限の表から許可の一覧を作る処理と、ツール直前の判定です。
 
 ```mermaid
 flowchart LR
-  A["A<br/>営業・一般"]
-  C["C<br/>営業・管理者"]
-  B["B<br/>営業・一般"]
-  E["E<br/>経理・管理者"]
-  D["D<br/>経理・一般"]
-  SM[("営業・一般の会話<br/>sales.member")]
-  AM[("経理・一般の会話<br/>accounting.member")]
-  ST["status_agent"]
-  A -->|"1: 申請を尋ねる"| SM
-  C -->|"2: 申請を尋ねる"| SM
-  SM -.->|"判定で拒否"| ST
-  B -->|"2: 履歴に申請なし"| SM
-  E -->|"3: 申請を尋ねる"| AM
-  AM -->|"許可。E の申請が返る"| ST
-  D -->|"3: 履歴に E の申請が見える"| AM
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class API,DB,OR,ST,SS target
 ```
 
 ### 手順1 一般ユーザーが一般の会話で尋ねる
@@ -776,19 +803,33 @@ uv run python ../../articles/06-team-ui/measure.py change
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。出力の全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-図の矢印の番号は手順の番号です。点線は拒否された操作を表します。
+黄色の部分がここで確認する範囲で、所属の表の変更が判定に反映される時点です。
 
 ```mermaid
 flowchart LR
-  A["A<br/>営業・一般 → 経理に変更"]
-  DB[("所属の表<br/>Firestore")]
-  API["中継 API"]
-  SM[("営業の会話")]
-  AM[("経理の会話")]
-  DB -->|"リクエストのたびに読む"| API
-  A -->|"同じ ID トークン"| API
-  API -.->|"1: 403"| SM
-  API -->|"1: 200"| AM
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class API,DB target
 ```
 
 ## 手順1 チームを変えて、直後に前後のチームの会話を読む
@@ -836,17 +877,6 @@ db.collection("users").document("<A の UID>").update({"team": "sales"})
 ## この検証の構成
 記憶は `user_id` で分かれ、ログインの方法には左右されないので、中継 API を手元で動かし、認証は固定の値に置き換えました。
 
-```mermaid
-flowchart LR
-  subgraph local["手元"]
-    SC["測定スクリプト"] -->|固定の値| API["中継 API"]
-  end
-  subgraph gcp["Google Cloud"]
-    AG["エージェント<br/>Agent Runtime"] --> ST[("Sessions<br/>Memory Bank")]
-  end
-  API --> AG
-```
-
 :::details 実行したコマンドと出力の読み方
 `memory` を1回実行すると手順1から4のリクエストを順に送ります。`stored` はそのあとに保存された記憶を読むコマンドです。
 発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
@@ -860,26 +890,33 @@ uv run python ../../articles/06-team-ui/measure.py stored
 コードは [`local_relay.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/local_relay.py)、[`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。中継 API のログは [`4_local_relay.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/4_local_relay.txt) にあります。
 :::
 
-図の矢印の番号は手順の番号です。点線は記憶が使われなかったことを表します。記憶は各会話の orchestrator が `load_memory` ツールで引きます。
+黄色の部分がここで確認する範囲で、会話から作る記憶と、記憶を使える範囲です。
 
 ```mermaid
 flowchart LR
-  A["A<br/>営業・一般"]
-  C["C<br/>営業・管理者"]
-  E["E<br/>経理・管理者"]
-  SM["営業・一般の会話"]
-  SG["営業・管理者の会話"]
-  AG["経理・管理者の会話"]
-  M[("Memory Bank<br/>sales.member の記憶")]
-  A -->|"1: 好みを伝える"| SM
-  SM -->|"1: 記憶を生成"| M
-  A -->|"2: 尋ねる"| SM
-  M -->|"2, 4: 引ける"| SM
-  C -->|"4: 尋ねる"| SM
-  C -->|"4: 尋ねる"| SG
-  E -->|"3: 尋ねる"| AG
-  M -.->|"4: 引けない"| SG
-  M -.->|"3: 引けない"| AG
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class API,OR,SS,MB target
 ```
 
 ## 手順1 A が好みを伝えて記憶の生成を指示する
@@ -984,21 +1021,6 @@ POST /api/conversations/sales/manager/<SESSION_ID>/messages
 # 追加の確認
 ここからの確認と[画面での確認](#画面での確認)では、中継 API を Cloud Run に置かず手元で動かしました。
 
-```mermaid
-flowchart LR
-  subgraph local["手元"]
-    SC["測定スクリプト<br/>ブラウザー"] --> API["中継 API と画面"]
-  end
-  subgraph gcp["Google Cloud"]
-    IDP["Identity Platform"]
-    DB[("所属と権限の表<br/>Firestore")]
-    AG["エージェント<br/>Agent Runtime"] --> ST[("Sessions<br/>Memory Bank")]
-  end
-  API --> AG
-  API -.->|無効化と画面の確認| IDP
-  API -.->|無効化と画面の確認| DB
-```
-
 同時の発言と記憶の検索では認証を固定の値にし、無効化と画面の確認では Identity Platform の認証と Firestore の表を使いました。
 
 ## 同じ会話への同時の発言
@@ -1015,19 +1037,33 @@ uv run python ../../articles/06-team-ui/followup.py concurrent
 コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) です。
 :::
 
-図の矢印の番号は手順の番号です。
+黄色の部分がここで確認する範囲で、同時の発言で渡る本人の ID と履歴です。
 
 ```mermaid
 flowchart LR
-  D["D<br/>経理・一般"]
-  E["E<br/>経理・管理者"]
-  AM[("経理・一般の会話<br/>accounting.member")]
-  ST["status_agent"]
-  D -->|"1: 同時に申請を尋ねる"| AM
-  E -->|"1: 同時に申請を尋ねる"| AM
-  AM -->|"発言者の ID を渡す"| ST
-  ST -->|"本人の申請だけ返る"| AM
-  D -->|"2: 履歴を読む"| AM
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class API,OR,ST,SS target
 ```
 
 ### 手順1 D と E が同時に申請を尋ねる
@@ -1112,22 +1148,33 @@ GET /api/me
 ```
 :::
 
-図の矢印の番号は手順の番号です。点線は拒否された操作を表します。
+黄色の部分がここで確認する範囲で、利用者を止める操作が反映される時点です。
 
 ```mermaid
 flowchart LR
-  F["F<br/>営業・一般<br/>無効にする"]
-  G["G<br/>営業・一般<br/>更新トークンを失効"]
-  H["H<br/>営業・一般<br/>所属の表から消す"]
-  API["中継 API"]
-  IDP["Identity Platform"]
-  F -->|"1: 発行済みトークン 200"| API
-  F -.->|"1: ログインと取り直し 400"| IDP
-  G -->|"2: 発行済みトークン 200"| API
-  G -.->|"2: 取り直し 400"| IDP
-  H -.->|"3: 403"| API
-  F -.->|"4: 期限の30秒後 401"| API
-  G -.->|"4: 期限の30秒後 401"| API
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class U,IDP,API,DB target
 ```
 
 ### 手順1 F を無効にする
@@ -1241,18 +1288,33 @@ uv run python ../../articles/06-team-ui/followup.py memories
 コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) です。
 :::
 
-図の矢印の番号は手順の番号です。
+黄色の部分がここで確認する範囲で、記憶の検索の結果です。
 
 ```mermaid
 flowchart LR
-  A["A<br/>営業・一般"]
-  SC["測定スクリプト"]
-  SM["営業・一般の会話<br/>6つ"]
-  M[("Memory Bank<br/>sales.member の記憶6件")]
-  A -->|"1: 話題の違う6つの文"| SM
-  SM -->|"1: 記憶を生成"| M
-  SC -->|"2: 6つの質問で検索"| M
-  M -->|"2: どれも同じ3件"| SC
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class MB target
 ```
 
 ### 手順1 話題の違う記憶を6件作る
@@ -1338,14 +1400,33 @@ uv run python ../../articles/06-team-ui/followup.py quota
 ```
 :::
 
-図の矢印の番号は手順の番号です。点線は拒否された呼び出しを表します。
+黄色の部分がここで確認する範囲で、Agent Runtime の呼び出しの上限です。
 
 ```mermaid
 flowchart LR
-  SC["測定スクリプト<br/>実行者の認証"]
-  AR["Agent Runtime"]
-  SC -->|"1: セッションの一覧を5件ずつ並列"| AR
-  AR -.->|"1: 429 上限30/分"| SC
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class OR,PA,ST target
 ```
 
 ### 手順1 読み取りの呼び出しを続ける
@@ -1382,24 +1463,33 @@ POST https://us-central1-aiplatform.googleapis.com/v1/<RESOURCE>:query
 
 送っている行: [`index.html` L73-L83](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/web/static/index.html#L73-L83)
 
-図の矢印の番号は手順の番号です。点線は拒否された操作を表します。
+黄色の部分がここで確認する範囲で、利用者が画面を操作したときの見え方です。
 
 ```mermaid
 flowchart LR
-  B["B<br/>営業・一般"]
-  C["C<br/>営業・管理者"]
-  D["D<br/>経理・一般"]
-  SM[("営業・一般の会話")]
-  AM[("経理・一般の会話")]
-  ST["status_agent"]
-  M[("Memory Bank<br/>accounting.member")]
-  B -->|"1: A の発言を読み、質問する"| SM
-  C -->|"2: 申請を尋ねる"| SM
-  SM -.->|"2: 呼び出しを拒否"| ST
-  D -->|"3: D と E の申請が見える"| AM
-  D -->|"4: 好みを伝えて記憶に残す"| AM
-  AM -->|"4: 記憶を生成"| M
-  M -->|"4: 新しい会話で引ける"| AM
+  U["利用者<br/>A・B: 営業の一般<br/>C: 営業の管理者<br/>D: 経理の一般<br/>E: 経理の管理者"]
+  API["画面と中継 API<br/>認証と権限の判定"]
+  subgraph gcp["Google Cloud"]
+    IDP["Identity Platform"]
+    DB[("所属と権限の表<br/>Firestore")]
+    subgraph AR["Agent Runtime"]
+      OR["orchestrator<br/>ツール直前の判定"]
+      PA["policy_agent<br/>規程"]
+      ST["status_agent<br/>申請の状況"]
+    end
+    SS[("会話の履歴<br/>Sessions")]
+    MB[("記憶<br/>Memory Bank")]
+  end
+  U -->|ログイン| IDP
+  U --> API
+  API --> DB
+  API --> OR
+  OR --> PA
+  OR --> ST
+  OR --> SS
+  OR --> MB
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class U,API,OR,SS,MB target
 ```
 
 ## 手順1 B が営業の一般の会話を開いて質問する
