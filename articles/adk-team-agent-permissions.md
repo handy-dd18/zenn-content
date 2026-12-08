@@ -3,7 +3,8 @@ title: "チームで共有するAIエージェントの権限制御について�
 emoji: "👥"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "identityplatform", "multiagent", "ai"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK で作ったエージェントを複数人のチームで使う場合に、会話を誰が読めて、どの専門エージェントを誰が呼べるのかを実際に検証して確認しました。
