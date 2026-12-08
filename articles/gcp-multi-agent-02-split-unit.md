@@ -634,7 +634,30 @@ flowchart LR
 
 ## 4-1 デプロイと A2A の公開
 ### 手順
-当初の方針は同じコンテナイメージを役割を表す環境変数だけ変えて3回デプロイすることでした。しかし、公式ドキュメント（2026-12-06 に確認、プレビュー）で、Agent Runtime の A2A はマネージドの `A2aAgent`（`vertexai.agent_engines.templates.a2a`）に対してだけ書かれていました。カスタムコンテナの契約には A2A のルートがなく、カスタムコンテナで A2A を公開する方法は書かれていませんでした。カスタムコンテナで試すと、Runtime が A2A のパスを通すかがデプロイするまで分からないため、マネージドの `A2aAgent` を使いました。この結果、「同じイメージを3回デプロイする」方針は成り立たず、3つは同じコードを役割ごとの `A2aAgent` で包んだものになりました。
+### Agent Runtime へのデプロイの2つの方式
+この節に関係するデプロイの方式は次の2つです。
+
+| 項目 | マネージドの `A2aAgent` | カスタムコンテナ |
+| --- | --- | --- |
+| 渡すもの | Python のオブジェクト（エージェントカードと、実行する処理などを作る関数）、依存パッケージの一覧、コード | Dockerfile とソース、またはビルド済みのコンテナイメージ |
+| サーバーを誰が用意するか | Google Cloud 側（A2A の受け口は SDK が組み立てる） | 自分。Agent Runtime が定める HTTP の決まり（コンテナ契約）を実装する |
+| A2A の公開方法がドキュメントにあるか | ある（プレビュー） | 見当たらなかった |
+
+「ドキュメントにあるか」は公式ドキュメントを2026-12-06に確認した結果です。
+
+### カスタムコンテナを最初に考えた理由
+検証用リポジトリで最初に作ったサンプルエージェントは、手元の Dockerfile でデプロイしたいという要件からカスタムコンテナを選びました（[ADR-0002](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/docs/adr/0002-dockerfile-source-deploy.md)、[ADR-0003](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/docs/adr/0003-custom-container-with-adkapp.md)）。1本目の記事の本文では、このデプロイの方式は扱っていません。
+
+この記事の構成の仕様はその方式を引き継ぎ、1つのコンテナイメージを役割を表す環境変数だけ変えて3回デプロイする方針でした（[仕様 002](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/specs/002-multi-agent-a2a/requirements.md)、[ADR-0005](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/docs/adr/0005-single-project-three-roles.md)）。
+
+### A2aAgent に切り替えた理由
+コンテナ契約には A2A の受け口がなく、カスタムコンテナで A2A を公開する方法はドキュメントに書かれていませんでした。試すと Runtime が A2A のパスを通すかはデプロイするまで分からず、通らなければ自作のサーバーが無駄になります。そこで、ドキュメントに方法がある `A2aAgent` を使いました（[ADR-0011](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/docs/adr/0011-managed-a2a-agent-for-runtime.md)）。
+
+カスタムコンテナで A2A ができないと確かめたわけではありません。試していないだけです。
+
+この結果「同じイメージを3回デプロイする」方針はやめ、3つは同じコードを役割ごとの `A2aAgent` で包んだものになりました。
+
+### 実行した順序
 
 1. Terraform でサービスアカウントと IAM の追加、バケットを作ります。
 2. 役割ごとに `A2aAgent` をデプロイします。orchestrator には2つの専門エージェントの URL と ADC のベアラートークンで呼ぶ設定を渡します。
