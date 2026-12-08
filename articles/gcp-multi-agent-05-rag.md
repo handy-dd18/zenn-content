@@ -28,7 +28,7 @@ Cloud Storage のイベントによる取り込みは元の文書を Cloud Stora
 | --- | --- | --- |
 | 検証1 | 自作の検索 | 検索の外れ、古い版、閲覧が許されない文書のとき、何が返るか |
 | 検証2 | 自作の取り込み | 元の文書の変更・削除・属性だけの変更・移動が、いつ、どう反映されるか |
-| 検証3 | Vertex AI Search | 検証2と同じ操作の結果。`INCREMENTAL` と `FULL` の違い |
+| 検証3 | Vertex AI Search | 検証2と同じ操作の結果。取り込み方の2つの指定（`INCREMENTAL`、`FULL`）の違い |
 | 検証4 | RAG Engine | 検証2と同じ操作の結果。使えるデータベースの種類 |
 | 検証5 | Cloud Storage のイベント | 元のファイルを更新してから、検索に反映されるまでの遅れ |
 | 検証6 | ADK の検索ツール | 検索ツールを通常の関数ツール（自分で書いた関数をエージェントに渡すもの）と同じエージェントで使えるか |
@@ -183,6 +183,15 @@ RAG は質問に関係する文書を検索して取り出し、それを根拠�
 | 自作 | 元のフォルダと前回の記録の差分 | 6種類の差分を1件ずつ反映 |
 | Vertex AI Search | `documents:import` | 標準エディション、Cloud Storage のソース、文書ごとの属性は JSONL、`INCREMENTAL` と `FULL` |
 | RAG Engine | `ragFiles:import` | Serverless モード、`us-central1`。再インポートはパス、ファイル名、内容のハッシュが同じならスキップ |
+
+`INCREMENTAL` と `FULL` は Vertex AI Search の取り込み（`documents:import`）で `reconciliationMode` に指定する値です。
+
+| 指定 | 新しい文書の追加 | 既存の文書の更新 | 元にない文書の削除 |
+| --- | --- | --- | --- |
+| `INCREMENTAL` | する | する | しない |
+| `FULL` | する | する | する |
+
+元のファイルを消したときに索引からも消えるかがこの指定で変わるので、検証3で両方を比べました。
 
 Vertex AI Search の `INCREMENTAL` は公式の記載では既存の文書の更新と新規の追加を行います。`FULL` はソースにない文書を削除すると書かれていますが、この説明は BigQuery を例にしたもので、Cloud Storage での削除の扱いは記載がありません。RAG Engine の再インポートは公式の記載ではパス、ファイル名、内容のハッシュ（`version_id`）、分割の設定が同じファイルをスキップします。元のファイルを削除したときの扱いは記載がありません。
 
@@ -731,6 +740,8 @@ flowchart LR
 3. JSONL を `documents:import` で取り込みます（`dataSchema` は `document`、`INCREMENTAL`）。これを基準にします。
 4. 操作ごとに、手元の一時フォルダの文書を変更して Cloud Storage に反映し（削除は Cloud Storage からも消す）、取り込みの前後で、質問への検索結果と索引に保存された文書を記録します。
 
+表は実行した順に並べています（C-5 を最初に実行しました）。
+
 | 順 | 操作 | 取り込み |
 | --- | --- | --- |
 | 1 | C-5 変更なし | `INCREMENTAL` |
@@ -921,6 +932,8 @@ flowchart LR
 2. 拒否されたため、`ragEngineConfig`（モードを指定するプロジェクトの設定）を Serverless モードに更新します。Serverless モードがベクトルの保存に使う Vector Search API（`vectorsearch.googleapis.com`）を有効にして、コーパスを作ります（埋め込みモデルは `text-multilingual-embedding-002`、分割は256文字・重なり32文字）。
 3. 文書9件を Cloud Storage の `rag/` に置き、再インポートします。これを基準にします。
 4. 操作ごとに、一時フォルダの文書を変更して Cloud Storage に反映し（削除は Cloud Storage からも消す）、再インポートの前後で、質問への検索結果とコーパスのファイルの一覧を記録します。
+
+表は実行した順に並べています（C-5 を最初に実行しました）。
 
 | 順 | 操作 |
 | --- | --- |
