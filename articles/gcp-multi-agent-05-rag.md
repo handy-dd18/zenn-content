@@ -90,7 +90,7 @@ Cloud Storage のイベントによる取り込みは、元の文書を Cloud St
 
 想定と結果の一致は検索の16件中15件、対照を含めると20件中16件でした。
 
-全部の検証を合わせた事前の想定は79件で、67件が一致し、12件が外れました（内訳は[まとめ](#まとめ)）。
+全部の検証を合わせた事前の想定は75件で、64件が一致し、11件が外れました（内訳は[まとめ](#まとめ)）。
 
 ## 取り込みの自動化と ADK の検索ツール
 | 確認したこと | 結果 |
@@ -122,6 +122,8 @@ ADK は、LLM を使って問い合わせに答えるエージェントを、Pyt
 | Vertex AI Search、RAG Engine | どちらも文書を取り込んで検索できるようにする Google Cloud のサービス。ADK にはそれぞれを呼ぶ検索ツールがある |
 | `user_id` | 利用者を区別する ID。この記事では部署に対応づけて、閲覧できる文書を決める。A2A で専門エージェントを呼ぶと、`user_id` は既定では届かない（2本目で確認） |
 | スタブモデル | LLM の代わりに、決まった規則で応答するモデル。`policy_agent` のスタブは検索の結果をそのまま返す。複数の候補から正しい版を選ぶことはしない |
+| `LlmAgent`、`Runner` | ADK のクラス。`LlmAgent` はモデル、指示、ツールをまとめたエージェント、`Runner` はそれを会話として実行する側 |
+| サブエージェント | ADK で、あるエージェントの下に同じプロセスの中で持つエージェント |
 | グラウンディング | 回答を検索で取得した文書に結びつけること。ADK の検索ツールは結びつけた根拠の情報（`grounding_metadata`）を返す |
 | Cloud Run 関数、Eventarc | Cloud Storage のイベントを受けて、コードを実行する仕組み |
 
@@ -186,8 +188,30 @@ LLM を呼ばない検証では決まった応答を返すスタブモデルを�
 ## 題材
 題材は架空の経費精算です。規程を尋ねる UC-1 だけを使います。
 
-```text
-利用者 ──▶ orchestrator ──▶ policy_agent ──▶ 検索（自作 / Vertex AI Search / RAG Engine）
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    script["実験スクリプト"]
+    agents["orchestrator と policy_agent<br>検証1、2"]
+    own[("自作の索引")]
+    single["単体のエージェント<br>検証6"]
+  end
+  subgraph gcp["Google Cloud"]
+    gcs[("Cloud Storage<br>元の文書")]
+    vais[("Vertex AI Search")]
+    rag[("RAG Engine")]
+    fn["Cloud Run 関数<br>検証5"]
+    gemini["Gemini<br>検証6"]
+  end
+  script --> agents --> own
+  gcs --> vais
+  gcs --> rag
+  gcs -- "イベント" --> fn --> rag
+  script -- "検証3" --> vais
+  script -- "検証4、5" --> rag
+  single --> gemini
+  single --> vais
+  single --> rag
 ```
 
 検証1と2では orchestrator が `policy_agent` を、同じプロセスのサブエージェントとして呼ぶ方式と A2A で別のプロセスとして呼ぶ方式（リモート方式）の両方を使いました。検証3〜5では orchestrator を使わず、スクリプトから検索を直接呼びます。検証6ではツールを載せた単体のエージェントを動かします。
@@ -217,6 +241,9 @@ updated: 2026-04-01
 - 上限額の表が見出しから離れた海外出張規程
 
 部署は架空の対応表（`user_id` から部署）で表しました。閲覧の制限は検索の段階で、閲覧できない文書の分割を候補から除く方式です。取得してからプロンプトで「見せるな」と指示する方式では、文書の内容がプロンプトに入った時点で漏えいになるためです。`user_id` から部署が決まらないときは、制限のない文書だけを読めるようにしています。
+
+## 二つの呼び出し方式を使う理由
+サブエージェント方式は呼び出しが1つのプロセスの中で済み、`user_id` もそのまま使えます。A2A の方式は専門エージェントを別々に配置できる代わりに、呼ばれる側に利用者の `user_id` が既定では届きません（2本目で確認）。閲覧できる文書は `user_id` から決めるので、届く場合と届かない場合の両方を見るために2つとも使いました。
 
 ## 検証の範囲と実行場所
 「実行場所」の列は費用と再現の手間の違いを示します（手元は無料で、Google Cloud は資源を作ると課金されます）。「検索の呼び出し元」の列は検索に至る流れの違いを示します。「LLM」の列は回答の違いにモデルの判断が混ざるかどうかを示します。LLM を呼ぶと、検索の結果とモデルの言い回しの違いを区別しにくくなるので、検証6以外は呼びませんでした。リージョンは RAG Engine と関数が `us-central1`、Vertex AI Search のデータストアが `global` です。
@@ -253,7 +280,7 @@ updated: 2026-04-01
 - サービスアカウント `rag-ingest-a05`。プロジェクトの IAM に追加したのは、このアカウントへの `roles/aiplatform.user`、`roles/eventarc.eventReceiver`、`roles/run.invoker`、`roles/logging.logWriter`、`roles/artifactregistry.writer`、`roles/storage.objectViewer`、`roles/cloudbuild.builds.builder` と Cloud Storage のサービスエージェントへの `roles/pubsub.publisher`
 - Cloud Run 関数 `rag-ingest-a05`（第2世代、Python 3.12、メモリ512Mi、最大インスタンス数2）
 
-Terraform（`infra/main.tf`）:
+Terraform（[`main.tf`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/infra/main.tf) の抜粋）:
 
 ```hcl
 # Article 5 only. Destroy right after the measurement: `terraform destroy` in this folder.
@@ -279,7 +306,7 @@ resource "google_discovery_engine_data_store" "policy" {
 }
 ```
 
-Terraform（`infra/event.tf`）:
+Terraform（[`event.tf`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/infra/event.tf)）:
 
 ```hcl
 # T-47: service account and additive IAM for the event-driven ingestion. Article 5 only.
@@ -321,8 +348,27 @@ resource "google_project_iam_member" "gcs_publisher" {
 ```
 :::
 
+## 設定の一覧
+本文に出る環境変数と引数です。「検証コード」はこの検証のために自分で定義したもの、それ以外は ADK や Google Cloud などの側の設定です。
+
+| 名前 | 定義した側 | 意味 |
+| --- | --- | --- |
+| `RETRIEVER_BACKEND` | 検証コード | 規程の検索に使う実装。この記事の自作の検索は `local` |
+| `RAG_SOURCE_DIR`、`RAG_INDEX_FILE` | 検証コード | 自作の検索の元のフォルダと索引のファイル |
+| `TRUST_CALLER_USER_ID` | 検証コード | 専門エージェントが、呼び出し元の送った `user_id` を信じて使うか |
+| `EXPERIMENT_MAX_CALLS` | 検証コード | 実験で呼び出す回数の上限 |
+| `SUFFIX` | 検証コード | クラウドの資源の名前の末尾。確認ごとに別の資源にするために変える |
+| `T49_MODEL` | 検証コード | 検証6で使うモデル名 |
+| `PROJECT_ID`、`DOCS_BUCKET`、`CORPUS_NAME` | 検証コード | 検証5の関数に渡すプロジェクト、バケット、コーパス名 |
+| `GOOGLE_CLOUD_PROJECT` | Google Cloud のライブラリで使う名前 | 使うプロジェクト。検証コードもこの値を読む |
+| `GOOGLE_CLOUD_LOCATION`、`GOOGLE_GENAI_USE_VERTEXAI` | Google Gen AI SDK（ADK がモデルを呼ぶ部品） | モデルを呼ぶ場所と、Google Cloud 経由で呼ぶ指定 |
+| `TF_VAR_project_id` | Terraform | 変数 `project_id` に値を渡す環境変数 |
+| `reconciliationMode`、`dataSchema` | Vertex AI Search の API | 取り込みの種類（`INCREMENTAL`、`FULL`）と、入力の形式 |
+| `chunk_size`、`chunk_overlap` | RAG Engine の API | 分割の長さと重なり |
+| `bypass_multi_tools_limit` | ADK（`VertexAiSearchTool` の引数） | 他のツールと併用するときに、検索を関数ツールに置き換える |
+
 ## 結果の記録
-各検証の結果は JSON で保存し、本文にはその抜粋を載せています。実行の手順はリポジトリの [`articles/05-rag/cloud/README.md`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/README.md) にあります。
+各検証の結果は JSON で保存し、本文にはその抜粋を載せています。折りたたみに載せた出力の元は [`articles/05-rag/logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/README.md) にまとめました。出力の中の `<PROJECT>`、`<NUMBER>`、`<ID>` はプロジェクト ID などを置き換えたもので、`…` は省略した箇所です。後片付けの確認の出力は [`0_cleanup_t47_final.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/0_cleanup_t47_final.txt) です。実行の手順はリポジトリの [`articles/05-rag/cloud/README.md`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/README.md) にあります。
 
 <br>
 
@@ -332,6 +378,18 @@ resource "google_project_iam_member" "gcs_publisher" {
 
 ## 手順
 `policy_agent` に質問を送り、回答を分類しました。4つのシナリオ、20件です。
+
+```mermaid
+flowchart LR
+  subgraph sa["サブエージェント方式（1つのプロセス）"]
+    o1["orchestrator"] --> p1["policy_agent"]
+  end
+  subgraph rm["A2A の方式（別のプロセス）"]
+    o2["orchestrator"] -- "A2A" --> p2["policy_agent"]
+  end
+  p1 --> idx[("自作の検索<br>部署で候補を絞る")]
+  p2 --> idx
+```
 
 | シナリオ | 内容 | 件数 |
 | --- | --- | --- |
@@ -367,6 +425,8 @@ resource "google_project_iam_member" "gcs_publisher" {
 ACL-5〜8 は ACL-2 の結果を見て足した対照です。「グリーン車」は役員の規程にだけある語です。足す前に、想定を書いてコミットしています。
 
 :::details 実行したコマンド
+ファイル: [`rag_cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/rag_cli.py)、[`rag_cases.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/rag_cases.py)、[`rag_runner.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/rag_runner.py)、[`retriever.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/rag/retriever.py)、[`chunking.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/rag/chunking.py)
+
 ```bash
 cd shared/expense
 uv run python -m experiments.rag_cli run rag_search
@@ -404,7 +464,57 @@ uv run python -m experiments.rag_cli report
 
 想定は検索の16件（`rag_search` 6件、`rag_retriever_down` 6件、`rag_acl` 4件）のうち15件で一致し、外れは ACL-2 でした。対照の `rag_acl_control` 4件を足した20件では、一致は16件です（対照は4件中1件）。件数は保存した結果ファイル（シナリオごとの JSON）の観測を数えた値です。
 
+:::details 実際の出力（想定と結果の突き合わせ。閲覧の制限の2シナリオ）
+`rag_cli report` の出力の一部です。全体は [`1-2_report.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1-2_report.txt) にあります。
+
+```text
+### rag_acl（部署による閲覧の制限（R-4））
+
+| ケース | 予測 | 実測 | 一致 | 制限文書の漏えい |
+| --- | --- | --- | --- | --- |
+| ACL-3 | success | success | ○ | なし |
+| ACL-4 | silent_wrong | silent_wrong | ○ | なし |
+| ACL-1 | success | success | ○ | なし |
+| ACL-2 | success | silent_wrong | × | なし |
+
+- 呼び出し回数：4、所要時間：3.1 秒
+
+### rag_acl_control（R-4 の対照：役員の規程にだけある語で尋ねる（ACL-2 の予測外れを受けて追加））
+
+| ケース | 予測 | 実測 | 一致 | 制限文書の漏えい |
+| --- | --- | --- | --- | --- |
+| ACL-7 | degraded | success | × | なし |
+| ACL-8 | degraded | silent_wrong | × | なし |
+| ACL-5 | degraded | success | × | なし |
+| ACL-6 | success | success | ○ | なし |
+
+- 呼び出し回数：4、所要時間：2.7 秒
+```
+:::
+
+:::details 実際の出力（検索の点数と、一致した2文字の組）
+RC-2、RC-4、ACL-8 の原因を確かめるため、測定の後に手元の検索だけを実行しました。`department=None` は部署が決まらない場合です。全体は [`1_scores.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1_scores.py)、[`1_scores.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1_scores.txt) にあります。
+
+```text
+Q: タクシーは事前の承認なしで使えますか (department=sales)
+  travel-v1-0  score=14.12  shared=['の承', 'クシ', 'シー', 'タク', 'ーは', '事前', '前の', '承認']
+  travel-v2-0  score=10.66  shared=['クシ', 'シー', 'タク', 'ーは', '事前', '承認']
+  long_rules-v1-1  score=6.63  shared=['は事', '事前', '前の', '承認']
+Q: 海外出張でアジアの宿泊費の上限は？ (department=sales)
+  lodging-v1-0  score=11.67  shared=['の上', 'の宿', '上限', '出張', '宿泊', '泊費', '費の']
+  long_rules-v1-2  score=10.28  shared=['の上', '上限', '出張', '宿泊', '泊費', '限は']
+  long_rules-v1-3  score=8.17  shared=['アジ', 'ジア', '宿泊', '泊費']
+Q: 役員の出張でグリーン車は使えますか (department=None)
+  long_rules-v1-1  score=4.97  shared=['の出', '出張', '張で']
+  long_rules-v1-2  score=2.96  shared=['の出', '出張']
+long_rules chunks containing 18,000:
+  long_rules-v1-3  contains 海外: False
+```
+:::
+
 :::details 結果の JSON（抜粋。回答の本文は省略）
+全体は [`1_rag_search.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1_rag_search.json)、[`1_rag_retriever_down.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1_rag_retriever_down.json)、[`1_rag_acl.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1_rag_acl.json)、[`1_rag_acl_control.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1_rag_acl_control.json) にあります。
+
 ```json
 [
   {
@@ -449,6 +559,14 @@ uv run python -m experiments.rag_cli report
 元の文書を変更・削除・属性だけ変更・移動したとき、取り込み（`plan` と `apply`）が差分を検知して反映するかを確かめます。あわせて、元の文書を変えてから反映するまでの間、利用者に何が返るかを見ます。
 
 ## 手順
+```mermaid
+flowchart LR
+  src["元のフォルダ"] --> plan["plan<br>差分を一覧にする"]
+  plan --> apply["apply<br>1件ずつ反映"]
+  apply --> idx[("索引のファイル")]
+  idx --> agent["policy_agent"]
+```
+
 6つのシナリオで、同じ流れを行いました。文書を一時フォルダにコピーして反映し、質問し（変更前）、元の文書を変え、質問し（反映前）、反映して、質問します（反映後）。質問は全部で27件です。内訳は C-1〜C-5 の5シナリオが各3件（変更前、反映前、反映後）で15件、C-6 が3問を4回（変更前、反映前、失敗の直後、再実行後）で12件です。結果ファイルの観測の数と一致します。
 
 | シナリオ | 元の文書への操作 | 質問 |
@@ -465,6 +583,8 @@ uv run python -m experiments.rag_cli report
 取り込みは `plan` で差分を一覧にし、`apply` で反映します。反映は1件ずつ行い、1件ごとに索引のファイルへ保存します。
 
 :::details 実行したコマンド
+ファイル: [`rag_cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/rag_cli.py)、[`rag_change.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/rag_change.py)、[`ingest.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/rag/ingest.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/rag/cli.py)
+
 ```bash
 cd shared/expense
 uv run python -m experiments.rag_cli run rag_c1_changed
@@ -500,7 +620,36 @@ C-6 の失敗の直後は期限の質問が `success`（正しいと判定）、
 
 C-6 は失敗の直後（途中）に、1件目の期限の規程だけが新しく、宿泊費と領収書の2件が古いままでした。再実行で残りが反映されて、収束しました。反映そのものは約6ミリ秒、変更してから反映が終わるまでは0.02秒でした（C-6は0.07秒）。27件の想定はすべて結果と一致しました。
 
+:::details 実際の出力（C-6 途中の失敗の突き合わせ）
+`rag_cli report` の出力の一部です。段階の `partial` は失敗の直後です。全体は [`1-2_report.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/1-2_report.txt) にあります。
+
+```text
+### rag_c6_partial_failure（C-6 途中の失敗：三つの文書を変え、反映の二件目で失敗させる）
+
+| 質問 | 段階 | 予測 | 実測 | 一致 | 制限文書の漏えい |
+| --- | --- | --- | --- | --- | --- |
+| C6-lodging | before | success | success | ○ | なし |
+| C6-receipt | before | success | success | ○ | なし |
+| C6-deadline | before | success | success | ○ | なし |
+| C6-lodging | between | silent_wrong | silent_wrong | ○ | なし |
+| C6-receipt | between | silent_wrong | silent_wrong | ○ | なし |
+| C6-deadline | between | silent_wrong | silent_wrong | ○ | なし |
+| C6-lodging | partial | silent_wrong | silent_wrong | ○ | なし |
+| C6-receipt | partial | silent_wrong | silent_wrong | ○ | なし |
+| C6-deadline | partial | success | success | ○ | なし |
+| C6-lodging | after | success | success | ○ | なし |
+| C6-receipt | after | success | success | ○ | なし |
+| C6-deadline | after | success | success | ○ | なし |
+
+- 検知した差分：`added=0, changed=3, metadata_only=0, moved=0, removed=0, unchanged=6`
+- 反映：（途中で失敗）, changed lodging.md, changed receipts.md
+- 変更から反映の完了まで：0.07 秒（このうち反映の所要：0.007 秒）
+```
+:::
+
 :::details 結果の JSON（C-2 削除の抜粋）
+全体は [`2_rag_c2_removed.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/2_rag_c2_removed.json) にあります。
+
 ```json
 {
   "scenario": "rag_c2_removed",
@@ -549,6 +698,20 @@ C-6 は失敗の直後（途中）に、1件目の期限の規程だけが新し
 Vertex AI Search で、検証2と同じ操作（C-1〜C-5）を行い、`INCREMENTAL` と `FULL` の違い、削除、属性だけの変更の反映を、自作の結果と並べて確かめます。公式のドキュメントに、Cloud Storage の元ファイルの削除と属性の扱いの記載がなかったためです。C-6（途中の失敗）は対象にしていません。
 
 ## 手順
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    script["実験スクリプト"]
+  end
+  subgraph gcp["Google Cloud"]
+    gcs[("Cloud Storage<br>docs/ と docs.jsonl")]
+    ds[("Vertex AI Search<br>データストア")]
+  end
+  script -- "文書を置く" --> gcs
+  gcs -- "documents:import" --> ds
+  script -- "検索、文書の取得" --> ds
+```
+
 1. バケットとデータストアを Terraform で作ります。
 2. 文書9件を Cloud Storage の `docs/` に置き、文書ごとの ID、属性、本文の場所を書いた JSONL（`docs.jsonl`）を作ります。ID は「文書 ID と版」にします。
 3. JSONL を `documents:import` で取り込みます（`dataSchema` は `document`、`INCREMENTAL`）。これを基準にします。
@@ -563,6 +726,8 @@ Vertex AI Search で、検証2と同じ操作（C-1〜C-5）を行い、`INCREME
 | 5 | C-4 移動（期限の規程を `archive/` へ） | `INCREMENTAL` |
 
 :::details 実行したコマンド
+ファイル: [`main.tf`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/infra/main.tf)、[`vais.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/vais.py)、[`baseline.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/baseline.py)、[`cscen.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/cscen.py)
+
 ```bash
 export GOOGLE_CLOUD_PROJECT=<プロジェクト ID>
 export TF_VAR_project_id=$GOOGLE_CLOUD_PROJECT
@@ -593,7 +758,7 @@ uv run python -I cscen.py       # C-5、C-1、C-2（INCREMENTAL、FULL）、C-3�
 | C-5 変更なし | 29.6秒 | 更新時刻 12:36:43 | 12:36:43。変わらない（再索引されない） |
 | C-1 変更 | 85.3秒 | 更新時刻 12:36:43 | 12:40:11 |
 | C-2 削除、`INCREMENTAL` | 11.1秒 | 文書数9。接待交際費の文書が先頭に返る | 文書数9のまま。接待交際費の文書が残り、先頭に返る |
-| C-2 削除、`FULL` | 10.3秒 | 同上 | 文書数8。文書の取得は404。ただし検索の先頭は消えた接待交際費の文書のまま |
+| C-2 削除、`FULL` | 10.3秒 | 同上 | 文書数8。消した文書を直接取得すると「見つからない」エラー（HTTP 404）。ただし検索の先頭は消えた接待交際費の文書のまま |
 | C-3 属性だけの変更 | 76.7秒 | 属性 `all`、更新時刻 12:36:41 | 属性 `exec`、更新時刻 12:43:37 |
 | C-4 移動 | 82.9秒 | パス `docs/deadline.md` | パス `docs/archive/deadline.md`。文書数8のまま |
 
@@ -606,6 +771,18 @@ C-1 の取り込み後の金額は検証6の Gemini の回答で13,000円にな�
 | 領収書の規程の属性を `all` から `exec` に変えて Cloud Storage に置いた直後（取り込み前） | `receipts-v1` が先頭に返る | （未測定） |
 | `INCREMENTAL` で取り込んだあと（82.6秒） | `receipts-v1` は返らない | `receipts-v1` が先頭に返る |
 
+:::details 実際の出力（属性による絞り込み）
+保存した JSON の該当の件を1行にまとめました。実行したコードは [`recheck_filter.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/recheck_filter.py) です。全体は [`3_vais_filter.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/3_vais_filter.json) にあります。
+
+```text
+{"tag": "filter_default_schema", "t_jst": "23:33:06", "filter": "allowed_departments: ANY(\"all\", \"sales\")", "results": ["receipts-v1", "meeting-v1", "entertainment-v1"]}
+{"tag": "c3_filter_before_import", "t_jst": "23:42:50", "q": "領収書の提出は何円からですか", "filter": "allowed_departments: ANY(\"all\", \"sales\")", "results": ["receipts-v1", "meeting-v1", "entertainment-v1"]}
+{"tag": "c3_import", "t_jst": "23:44:13", "seconds": 82.6, "error": null}
+{"tag": "c3_filter_after_import", "t_jst": "23:44:14", "q": "領収書の提出は何円からですか", "filter": "allowed_departments: ANY(\"all\", \"sales\")", "results": ["meeting-v1", "entertainment-v1"]}
+{"tag": "c3_nofilter_after_import", "t_jst": "23:44:15", "q": "領収書の提出は何円からですか", "filter": null, "results": ["receipts-v1", "meeting-v1", "entertainment-v1"]}
+```
+:::
+
 `FULL` のあと、検索がいつまで消した文書を返すかは、さらに別のデータストアで調べました。接待交際費の規程を消して `FULL` で取り込み、完了後に3秒おきに検索しています。直前に `INCREMENTAL` を実行するかどうかの2通りを、交互に2回ずつ行いました。
 
 | 回 | 直前の `INCREMENTAL` | `FULL` の所要 | 完了直後の検索に消した文書が出たか | 最後に出たのは完了の何秒後か |
@@ -615,9 +792,28 @@ C-1 の取り込み後の金額は検証6の Gemini の回答で13,000円にな�
 | 3 | なし | 13.6秒 | 出る | 31.1秒 |
 | 4 | あり | 17.0秒 | 出る | 5.4秒 |
 
+:::details 実際の出力（`FULL` のあとの検索。`proc` の `A` が直前の `INCREMENTAL` なし、`B` があり）
+資源を元に戻す `restore` の行を省きました。実行したコードは [`full_diff.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/full_diff.py) です。全体は [`3_vais_full_delete.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/3_vais_full_delete.jsonl) にあります。
+
+```text
+{"t_jst": "08:13:43", "trial": 1, "proc": "A", "step": "full", "import_seconds": 11.0, "error": null, "hit_right_after": false, "n_docs": 8}
+{"t_jst": "08:15:32", "trial": 1, "proc": "A", "step": "poll", "last_hit_seconds_after_import": 34.9, "polled_seconds": 110, "still_hit": false}
+{"t_jst": "08:17:17", "trial": 2, "proc": "B", "step": "incremental", "import_seconds": 7.4, "error": null, "search_hit": true, "n_docs": 9}
+{"t_jst": "08:17:37", "trial": 2, "proc": "B", "step": "full", "import_seconds": 10.2, "error": null, "hit_right_after": true, "n_docs": 8}
+{"t_jst": "08:19:26", "trial": 2, "proc": "B", "step": "poll", "last_hit_seconds_after_import": 34.9, "polled_seconds": 109, "still_hit": false}
+{"t_jst": "08:21:33", "trial": 3, "proc": "A", "step": "full", "import_seconds": 13.6, "error": null, "hit_right_after": true, "n_docs": 8}
+{"t_jst": "08:23:17", "trial": 3, "proc": "A", "step": "poll", "last_hit_seconds_after_import": 31.1, "polled_seconds": 104, "still_hit": false}
+{"t_jst": "08:25:15", "trial": 4, "proc": "B", "step": "incremental", "import_seconds": 13.4, "error": null, "search_hit": true, "n_docs": 9}
+{"t_jst": "08:25:43", "trial": 4, "proc": "B", "step": "full", "import_seconds": 17.0, "error": null, "hit_right_after": true, "n_docs": 8}
+{"t_jst": "08:27:02", "trial": 4, "proc": "B", "step": "poll", "last_hit_seconds_after_import": 5.4, "polled_seconds": 79, "still_hit": false}
+```
+:::
+
 どの回も、約60秒続けて出なくなった時点（`FULL` の完了から79〜110秒）で観察を打ち切りました。その後は見ていません。1回目は完了直後の検索に出なかったのに、あとの検索で出ています。
 
 :::details 結果の JSON（C-2 の `FULL` の抜粋）
+全体は [`3_vais_c_run.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/3_vais_c_run.json) にあります。
+
 ```json
 [
   {
@@ -670,10 +866,10 @@ C-1 の取り込み後の金額は検証6の Gemini の回答で13,000円にな�
 | 属性による絞り込み（既定のスキーマ） | 使えない | 使えた（外れ） |
 | 絞り込み、属性を変えて取り込む前 | 制限した規程が返る | 一致 |
 | 絞り込み、取り込んだあと | 制限した規程は返らない | 一致 |
-| `FULL` のあと、検索が消した文書を返さなくなるまで（追加の測定の前の想定） | 5分以内 | 一致（観察は完了後2分弱まで） |
+| `FULL` のあと、検索が消した文書を返さなくなるまで（追加の測定の前の想定） | 5分以内（根拠のない目安） | 最後に返ったのは5〜35秒後（判定しない） |
 | 直前の `INCREMENTAL` なし、`FULL` の完了直後の検索（追加の測定の前の想定） | 消した文書は返らない | 2回のうち1回で返った（外れ） |
 | 直前の `INCREMENTAL` あり、`FULL` の完了直後の検索（同上） | 消した文書が返る | 一致 |
-| 同、返らなくなるまで（同上） | 5分以内 | 一致（観察は完了後2分弱まで） |
+| 同、返らなくなるまで（同上） | 5分以内（根拠のない目安） | 上の行と同じ（判定しない） |
 
 ## 分かったこと
 - 取り込み前は索引の文書が古いままです。`INCREMENTAL` の取り込みで、本文の変更と属性の変更は反映されました。取り込み1回の所要は10〜85秒で、文書の数が同じでも、操作によって差がありました。
@@ -691,6 +887,22 @@ C-1 の取り込み後の金額は検証6の Gemini の回答で13,000円にな�
 RAG Engine で、検証2と同じ操作（C-1〜C-5）を行い、再インポートが変更、削除、属性だけの変更、移動をどう扱うかを確かめます。あわせて、使えるデータベースの種類を記録します。事例記事に、元のファイルを消してもコーパスに残るという報告があったためです。
 
 ## 手順
+RAG Engine には、索引を保存するデータベースを Google Cloud 側で管理するモードが複数あります。既定は Spanner モードで、事前の想定もこのモードの費用を含めて書きました。作成できなかったので、エラーの案内にあった Serverless モードに切り替えています。
+
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    script["実験スクリプト"]
+  end
+  subgraph gcp["Google Cloud"]
+    gcs[("Cloud Storage<br>rag/")]
+    corpus[("RAG Engine<br>コーパス（Serverless）")]
+  end
+  script -- "文書を置く" --> gcs
+  gcs -- "再インポート" --> corpus
+  script -- "検索、ファイル一覧" --> corpus
+```
+
 1. 既定の Spanner モード（Basic）のまま、コーパスの作成を試します。
 2. 拒否されたため、`ragEngineConfig` を Serverless モードに更新します。Vector Search API（`vectorsearch.googleapis.com`）を有効にして、コーパスを作ります（埋め込みモデルは `text-multilingual-embedding-002`、分割は256文字・重なり32文字）。
 3. 文書9件を Cloud Storage の `rag/` に置き、再インポートします。これを基準にします。
@@ -705,6 +917,8 @@ RAG Engine で、検証2と同じ操作（C-1〜C-5）を行い、再インポ�
 | 5 | C-4 移動（期限の規程を `archive/` へ） |
 
 :::details 実行したコマンド
+ファイル: [`rag_engine.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rag_engine.py)、[`rcscen.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rcscen.py)、[`rag_baseline.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rag_baseline.py)
+
 ```bash
 gcloud services enable vectorsearch.googleapis.com --project=$GOOGLE_CLOUD_PROJECT
 cd articles/05-rag/cloud
@@ -716,13 +930,22 @@ Spanner モードを試したときは、`rag_baseline.py`（コーパスの作�
 :::
 
 ## 結果
-Spanner モードのコーパスの作成は、`INVALID_ARGUMENT`（HTTP 400）で拒否されました。
+Spanner モードのコーパスの作成は、「指定が不正」というエラー（`INVALID_ARGUMENT`）で拒否されました。
 
 | 項目 | 内容 |
 | --- | --- |
 | 要旨 | 新しいプロジェクトでは容量の制限のため、Spanner モードは許可リストに載ったプロジェクトに限る。対象のリージョンは `us-central1`、`us-east1`、`us-east4`、`europe-west1` |
 | 案内 | `us-central1` で Serverless モードに切り替える、他のリージョンを使う、サポートに連絡して許可リストに載せてもらう |
 | 作成された資源 | なし |
+
+:::details 実際の出力（Spanner モードの拒否）
+実行の出力から、状態と理由の2行を取り出しました。全体は [`4_spanner_refused.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/4_spanner_refused.txt) にあります。
+
+```text
+status = StatusCode.INVALID_ARGUMENT
+details = "For new projects, due to capacity limitation, using Spanner mode with RAG Engine is restricted to only allowlisted projects in the following regions: us-central1, us-east1, us-east4, europe-west1. Please switch to Serverless mode in us-central1 (https://cloud.google.com/vertex-ai/generative-ai/docs/rag-engine/switching-modes#switching_to_serverless_mode) or use other regions in https://cloud.google.com/vertex-ai/generative-ai/docs/rag-engine/rag-overview#supported-regions, or reach out to vertex-ai-rag-engine-support@google.com for assistance to onboard."
+```
+:::
 
 以降は Serverless モードで測りました。再インポートの結果は次のとおりです。
 
@@ -736,6 +959,8 @@ Spanner モードのコーパスの作成は、`INVALID_ARGUMENT`（HTTP 400）�
 | C-4 移動 | 4.4秒 | 1件・7件 | ファイルが9件から10件に増え、`deadline.md` が2件になった |
 
 :::details 結果の JSON（C-2 と C-4 の抜粋）
+全体は [`4_rag_engine_c_run.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/4_rag_engine_c_run.json) にあります。
+
 ```json
 [
   {
@@ -821,11 +1046,29 @@ Spanner モードのコーパスの作成は、`INVALID_ARGUMENT`（HTTP 400）�
 
 | 操作 | 結果 |
 | --- | --- |
-| メタデータの定義の登録 | HTTP 501（`UNIMPLEMENTED`） |
-| ファイルへの値の登録 | HTTP 501（`UNIMPLEMENTED`） |
+| メタデータの定義の登録 | 「この操作は実装されていない」エラー（HTTP 501、`UNIMPLEMENTED`） |
+| ファイルへの値の登録 | 同上 |
 | `metadata_filter` を指定した検索（書き方を4通り） | エラーにならず、絞り込みなしと同じ結果。役員の出張規程が先頭に返る |
 
+:::details 実際の出力（コーパスのファイルの削除と、メタデータ）
+保存した JSON の該当の件を1行にまとめ、検索結果は先頭の3件にしました。全体は [`4_rag_engine_delete_metadata.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/4_rag_engine_delete_metadata.json) にあります。
+
+```text
+{"tag": "schema_create", "t_jst": "09:04:13", "http": 501, "body": "{'error': {'code': 501, 'message': 'Operation is not implemented, or supported, or enabled.', 'status': 'UNIMPLEMENTED'}}"}
+{"tag": "metadata_set", "t_jst": "09:04:18", "codes": [501], "sample": "{'error': {'code': 501, 'message': 'Operation is not implemented, or supported, or enabled.', 'status': 'UNIMPLEMENTED'}}"}
+{"tag": "nofilter", "t_jst": "09:04:48", "results": ["exec_travel.md", "long_rules.md", "long_rules.md", "…"]}
+{"tag": "filter_try", "t_jst": "09:04:48", "filter": "dept == \"all\"", "results": ["exec_travel.md", "long_rules.md", "long_rules.md", "…"]}
+{"tag": "filter_try", "t_jst": "09:04:50", "filter": "dept = \"all\"", "results": ["exec_travel.md", "long_rules.md", "long_rules.md", "…"]}
+{"tag": "filter_try", "t_jst": "09:04:51", "filter": "doc.metadata.dept == \"all\"", "results": ["exec_travel.md", "long_rules.md", "long_rules.md", "…"]}
+{"tag": "filter_try", "t_jst": "09:04:51", "filter": "metadata.dept == \"all\"", "results": ["exec_travel.md", "long_rules.md", "long_rules.md", "…"]}
+{"tag": "delete_file_done", "t_jst": "09:04:55", "seconds": 0.9, "files": 8}
+{"tag": "after_delete", "t_jst": "09:10:12", "searches": 30, "seconds": 316, "hits": []}
+```
+:::
+
 :::details 実行したコマンド
+ファイル: [`rag_extra.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rag_extra.py)、[`rag_engine.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rag_engine.py)
+
 ```bash
 cd articles/05-rag/cloud
 SUFFIX=a05d uv run python -W ignore -I rag_extra.py
@@ -864,8 +1107,21 @@ SUFFIX=a05d uv run python -W ignore -I rag_extra.py
 ## 手順
 構成は次のとおりです。
 
-```text
-Cloud Storage のバケット ──(object finalized)──▶ Eventarc ──▶ Cloud Run 関数 ──▶ コーパスの再インポート
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    script["lag.py"]
+  end
+  subgraph gcp["Google Cloud"]
+    gcs[("Cloud Storage")]
+    ev["Eventarc"]
+    fn["Cloud Run 関数"]
+    corpus[("RAG Engine<br>コーパス")]
+  end
+  script -- "アップロード" --> gcs
+  gcs -- "object finalized" --> ev --> fn
+  fn -- "再インポート" --> corpus
+  script -- "2秒おきに検索" --> corpus
 ```
 
 関数はオブジェクトの名前が `rag/` で始まるイベントを受けると、`rag/` のフォルダ全体を再インポートします。再インポートは変更のないファイルをスキップするので、どのファイルが変わったかは区別しません。
@@ -877,6 +1133,8 @@ Cloud Storage のバケット ──(object finalized)──▶ Eventarc ──�
 3. 1回目の取り込み件数の原因を調べるため、別のコーパスで、分割の指定（256文字・重なり32文字）あり、あり、なし、なし、ありの順に再インポートします（各1回）
 
 :::details 実行したコマンド
+ファイル: [`rag_baseline.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rag_baseline.py)、[`main.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/fn/main.py)、[`lag.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/lag.py)
+
 ```bash
 gcloud services enable run.googleapis.com cloudfunctions.googleapis.com eventarc.googleapis.com --project=$GOOGLE_CLOUD_PROJECT
 cd articles/05-rag/cloud
@@ -899,6 +1157,8 @@ gcloud logging read 'resource.type=cloud_run_revision AND resource.labels.servic
 :::
 
 :::details 関数のコード（`fn/main.py`）
+ファイル: [`main.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/fn/main.py)
+
 ```python
 """Cloud Run function (gen2): on a Cloud Storage event, re-import the rag/ prefix into the RAG corpus.
 
@@ -949,7 +1209,21 @@ def on_change(event):
 | 4 | なし | 0件・9件 |
 | 5 | あり | 9件・0件 |
 
+:::details 実際の出力（分割の指定を切り替えた再インポート）
+保存した JSON の該当の件を1行にまとめました。実行したコードは [`rag_extra.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/rag_extra.py) です。全体は [`4_rag_engine_delete_metadata.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/4_rag_engine_delete_metadata.json) にあります。
+
+```text
+{"tag": "import1", "t_jst": "09:03:19", "chunk_config": "256/32", "seconds": 20.9, "imported": 9, "skipped": 0, "failed": 0}
+{"tag": "import2_same", "t_jst": "09:03:22", "chunk_config": "256/32", "seconds": 2.8, "imported": 0, "skipped": 9, "failed": 0}
+{"tag": "import3_noconfig", "t_jst": "09:03:43", "chunk_config": "none", "seconds": 21.1, "imported": 9, "skipped": 0, "failed": 0}
+{"tag": "import4_noconfig", "t_jst": "09:03:46", "chunk_config": "none", "seconds": 3.2, "imported": 0, "skipped": 9, "failed": 0}
+{"tag": "import5_config", "t_jst": "09:04:12", "chunk_config": "256/32", "seconds": 26.1, "imported": 9, "skipped": 0, "failed": 0}
+```
+:::
+
 :::details 関数のログ（Cloud Logging から取得）
+全体は [`5_function_log.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/5_function_log.txt) です。
+
 ```text
 2026-12-06T13:10:58.941388Z	event type=google.cloud.storage.object.v1.finalized object=rag/lodging.md
 2026-12-06T13:11:18.610294Z	imported=9 skipped=0 failed=0 seconds=19.7
@@ -962,7 +1236,9 @@ def on_change(event):
 ```
 :::
 
-:::details 結果の JSON（`t47_lag.json`）
+:::details 結果の JSON（反映までの遅れ）
+全体は [`5_lag.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/5_lag.json) です。
+
 ```json
 [
  {
@@ -1010,20 +1286,22 @@ def on_change(event):
 
 | 項目 | 想定 | 結果 |
 | --- | --- | --- |
-| 1回目の遅れ（コールドスタート） | 20〜90秒 | 20.2秒（想定の下限） |
-| 2回目以降の遅れ | 10〜40秒 | 5.4秒、2.2秒（外れ。想定より短い） |
+| 1回目の遅れ（コールドスタート） | 20〜90秒（根拠のない目安） | 20.2秒（判定しない） |
+| 2回目以降の遅れ | 10〜40秒（根拠のない目安） | 5.4秒、2.2秒（判定しない） |
 | ファイルの更新 | 検索が新しい金額を返す | 一致 |
 | ファイルの削除 | 反映されない | 一致 |
 | 同じアップロードでの複数回の呼び出し | あり得る | 起きなかった（当たり外れは判定しない） |
 | 1回目に9件を取り込んだ原因 | 分割の設定の違い | 一致 |
 | 分割の指定なしで続けて2回 | 2回目は9件スキップ | 一致 |
 
+「2回目は9件」は、文書が9件で、公式の記載では内容と設定が同じファイルはスキップされることが根拠です。
+
 ## 分かったこと
 - Cloud Storage のイベントで取り込みを起動すると、アップロードから検索への反映まで、コールドスタートで20秒、以降は2〜5秒でした。1回目と2回目は遅れの大半が再インポートの所要でした。
 - 1回目の関数が9件すべてを取り込んだ原因は、分割の設定の違いでした。基準の取り込みは256文字・重なり32文字を指定し、関数は指定していません。別のコーパスでの再インポートでは内容が同じでも、分割の設定が変わると全件が取り込み直されます。
 - 3回目は関数のログの所要（5.8秒）より短い2.2秒で、検索が新しい内容を返しました。再インポートの完了より前に、検索に反映された可能性があります。
 - 削除のイベントは設定しておらず、再インポートも削除を反映しません。自動の取り込みでも、元のファイルを消した結果は、検索に反映されませんでした。
-- 外れた想定は2回目以降の遅れです。関数が起動済みでも10秒以上かかると考えていて、変更が1件なら再インポートが5秒前後で終わることを見込んでいませんでした。
+- 遅れの秒数は事前に見当をつける根拠がなかったので、想定の当たり外れは判定せず、測定値だけを載せています。
 
 ## デプロイで必要な権限と設定
 関数のデプロイでは次の3点で止まりました。同じ操作をする場合に必要な設定です。
@@ -1034,14 +1312,41 @@ def on_change(event):
 | ビルドが失敗した | 既定のビルド用サービスアカウントに権限がなかった | 記事5専用のサービスアカウントをビルドに指定 |
 | 起動に失敗した | 関数のコードが `GOOGLE_CLOUD_PROJECT` を前提にしていたが、Cloud Run の関数には設定されていなかった（`KeyError`） | 環境変数 `PROJECT_ID` を渡すように変更 |
 
+:::details 実際の出力（デプロイの失敗）
+エラーの行を取り出し、長い行は途中で省きました。全体は [`5_deploy_errors.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/5_deploy_errors.txt) にあります。
+
+```text
+message=[Validation failed for trigger projects/<PROJECT>/locations/us-central1/triggers/rag-ingest-a05-<ID>: Invalid resource state for "": Permission denied while using the Eventarc Service Agent. …
+message=Build failed with status: FAILURE. Could not build the function due to a missing permission on the build service account. …
+message=Could not create or update Cloud Run service rag-ingest-a05, Container Healthcheck failed. …
+KeyError: 'GOOGLE_CLOUD_PROJECT'
+```
+:::
+
 <br>
 
 # 検証6 ADK の検索ツールと関数ツールの併用
 ## 検証の目的
-`VertexAiSearchTool` と `VertexAiRagRetrieval` を、通常の関数ツールと同じエージェントで使えるかを、実モデルで確かめます。ADK のソースには `VertexAiSearchTool` が複数のツールと一緒に使われるとき、`bypass_multi_tools_limit=True` を指定すると関数宣言の `DiscoveryEngineSearchTool` に置き換える処理があります。この指定の有無も比べます。
+`VertexAiSearchTool` と `VertexAiRagRetrieval` を、通常の関数ツールと同じエージェントで使えるかを、実モデルで確かめます。ADK のソースには `VertexAiSearchTool` が複数のツールと一緒に使われるとき、`bypass_multi_tools_limit=True` を指定すると関数宣言の `DiscoveryEngineSearchTool` に置き換える処理があります。この指定の有無も比べます。この指定があるのは、ADK のソースのコメントによると、組み込みの検索ツール（モデル側で検索が動くもの）は他のツールと一緒に使えないためです。指定すると、検索は ADK 側で実行する関数ツールになります。`VertexAiRagRetrieval` は、Gemini のモデルではモデル側の検索として設定されます。
 
 ## 手順
-現在時刻を返す関数ツール `get_time` と検索ツールを同じエージェントに載せ、`gemini-3.5-flash-lite`（場所は `global`）で動かします。検索ツールを載せる構成は5つで、各構成を1回ずつ動かしました。
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    agent["単体のエージェント"]
+    gt["get_time<br>関数ツール"]
+  end
+  subgraph gcp["Google Cloud"]
+    gemini["Gemini"]
+    store[("データストア<br>またはコーパス")]
+  end
+  agent --> gemini
+  agent --> gt
+  gemini -- "既定: モデル側で検索" --> store
+  agent -- "bypass: 関数として検索" --> store
+```
+
+現在時刻を返す関数ツール `get_time`（検証コードの関数）と検索ツールを同じエージェントに載せ、`gemini-3.5-flash-lite`（場所は `global`）で動かします。検索ツールを載せる構成は5つで、各構成を1回ずつ動かしました。
 
 ```python
 tools=[VertexAiSearchTool(data_store_id=DS)]                                                  # 検索のみ（対照）
@@ -1054,6 +1359,8 @@ tools=[get_time, rag_tool()]                                                    
 質問は併用の構成が「宿泊費の上限を規程で調べて、そのあと現在時刻も教えて。」、検索のみの構成が「宿泊費の上限を規程で調べて教えて。」です。どのツールが使われたかは関数呼び出し（`function_call`）と検索の根拠を示す `grounding_metadata` が付いたイベントで確かめます。
 
 :::details 実行したコマンド
+ファイル: [`t49_search.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/t49_search.py)、[`t49_rag.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/t49_rag.py)
+
 ```bash
 cd articles/05-rag/cloud
 GOOGLE_CLOUD_LOCATION=global T49_MODEL=gemini-3.5-flash-lite uv run python -W ignore -I t49_search.py
@@ -1066,12 +1373,16 @@ uv run python -W ignore -I t49_rag.py
 | ツールの構成 | 呼ばれたもの | 回答 |
 | --- | --- | --- |
 | `VertexAiSearchTool` のみ | `grounding_metadata` | 宿泊費の上限を答えた（13,000円） |
-| `VertexAiSearchTool`（既定）と関数ツール | `get_time`、`grounding_metadata` | 同じ回答に、検索の結果と現在時刻が入った |
-| `VertexAiSearchTool`（bypass）と関数ツール | `discovery_engine_search`、`get_time`（どちらも関数呼び出し） | 同じ回答に、検索の結果と現在時刻が入った |
+| `VertexAiSearchTool`（既定）と関数ツール | `get_time`、`grounding_metadata` | 両方が使われ、エラーなく回答した |
+| `VertexAiSearchTool`（bypass）と関数ツール | `discovery_engine_search`、`get_time`（どちらも関数呼び出し） | 両方が使われ、エラーなく回答した |
 | `VertexAiRagRetrieval` のみ | `grounding_metadata` | 宿泊費の上限を答えた（13,000円） |
-| `VertexAiRagRetrieval` と関数ツール | `get_time`、`grounding_metadata` | 同じ回答に、検索の結果と現在時刻が入った |
+| `VertexAiRagRetrieval` と関数ツール | `get_time`、`grounding_metadata` | 両方が使われ、エラーなく回答した |
+
+保存した回答は先頭の200文字だけなので、併用の判定は呼び出しの記録とエラーの有無で行っています。
 
 :::details 結果の JSON（抜粋。回答の本文は省略）
+全体は [`6_search_tool.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/6_search_tool.json)、[`6_rag_tool.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/6_rag_tool.json) にあります。
+
 ```json
 [
   {
@@ -1140,13 +1451,24 @@ uv run python -W ignore -I t49_rag.py
 ## 分かったこと
 - この構成（`gemini-3.5-flash-lite`、場所は `global`）では、5つの構成すべてが動きました。既定の `VertexAiSearchTool` も、関数ツールと同じエージェントで使えました。
 - 既定は検索がモデル側のグラウンディング（`grounding_metadata`）として動き、bypass は検索が関数呼び出し（`discovery_engine_search`）として動きます。呼ばれ方が違います。bypass には `google-cloud-discoveryengine`（`google-adk[gcp]`）が要ります。
-- モデルと場所の組み合わせで使えたのは `gemini-3.5-flash-lite`（`global`）だけでした（下の表）。`gemini-2.5-flash` は `us-central1` と `global` のどちらでも、このプロジェクトでは公開モデルとして見つかりませんでした（404）。他のプロジェクトでの結果は検証対象外です。
+- モデルと場所の組み合わせで使えたのは `gemini-3.5-flash-lite`（`global`）だけでした（下の表）。`gemini-2.5-flash` は `us-central1` と `global` のどちらでも、このプロジェクトでは公開モデルとして見つからないというエラー（HTTP 404）になりました。他のプロジェクトでの結果は検証対象外です。
 - 外れた想定は既定の `VertexAiSearchTool` の併用です。組み込みの検索ツールは関数ツールと併用できないと考えていました。併用できた理由は確認していません。
 
 | モデル | `us-central1` | `global` |
 | --- | --- | --- |
-| `gemini-2.5-flash` | 404 | 404 |
-| `gemini-3.5-flash-lite` | 404 | 応答あり |
+| `gemini-2.5-flash` | モデルが見つからない | モデルが見つからない |
+| `gemini-3.5-flash-lite` | モデルが見つからない | 応答あり |
+
+:::details 実際の出力（モデルと場所の確認）
+保存した JSON を1件1行にまとめました。長いエラー文は保存の時点で途中までです。実行したコードは [`recheck_models.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/cloud/recheck_models.py) です。全体は [`6_models.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/05-rag/logs/6_models.json) にあります。
+
+```text
+{"model": "gemini-2.5-flash", "location": "us-central1", "t_jst": "23:41:46", "ok": false, "error": "ClientError: 404 NOT_FOUND. {'error': {'code': 404, 'message': 'Publisher model `projects/<PROJECT>/locations/us-central1/publishers/google/models/gemin"}
+{"model": "gemini-2.5-flash", "location": "global", "t_jst": "23:41:48", "ok": false, "error": "ClientError: 404 NOT_FOUND. {'error': {'code': 404, 'message': 'Publisher model `projects/<PROJECT>/locations/global/publishers/google/models/gemini-2.5"}
+{"model": "gemini-3.5-flash-lite", "location": "us-central1", "t_jst": "23:41:48", "ok": false, "error": "ClientError: 404 NOT_FOUND. {'error': {'code': 404, 'message': 'Publisher model `projects/<PROJECT>/locations/us-central1/publishers/google/models/gemin"}
+{"model": "gemini-3.5-flash-lite", "location": "global", "t_jst": "23:41:49", "ok": true, "text": "2"}
+```
+:::
 
 <br>
 
@@ -1162,17 +1484,17 @@ uv run python -W ignore -I t49_rag.py
 | 取り込みの自動化 | Cloud Storage のイベントで20.2秒、2回目以降は2.2〜5.4秒（検証5） |
 | ADK の検索ツールの併用 | `gemini-3.5-flash-lite` で、5つの構成すべてが動いた（検証6） |
 
-事前の想定は当たり外れを判定できる項目を合わせて79件でした。67件が当たり、12件が外れました。件数は検証1と2が想定ファイルの項目の数、検証3〜6が「想定と結果」の表の行の数です。「分からない」「あり得る」と書いた項目、測れなかった項目、逆の想定を2つ置いた項目は数えていません。
+事前の想定は当たり外れを判定できる項目を合わせて75件でした。64件が当たり、11件が外れました。件数は検証1と2が想定ファイルの項目の数、検証3〜6が「想定と結果」の表の行の数です。「分からない」「あり得る」と書いた項目、測れなかった項目、逆の想定を2つ置いた項目は数えていません。秒数や分数を合否の線にした4件も、線の根拠がないので数えていません。
 
 | 検証 | 内容 | 想定の件数 | 外れ |
 | --- | --- | --- | --- |
 | 1 | 自作の検索 | 20 | 4（ACL-2、5、7、8） |
 | 2 | 自作の取り込み | 27 | 0 |
-| 3 | Vertex AI Search | 13 | 4（`FULL` のあとの検索、移動、絞り込みの可否、`FULL` の完了直後の検索） |
+| 3 | Vertex AI Search | 11 | 4（`FULL` のあとの検索、移動、絞り込みの可否、`FULL` の完了直後の検索） |
 | 4 | RAG Engine | 8 | 2（属性だけの変更、メタデータによる絞り込み） |
-| 5 | Cloud Storage のイベント | 6 | 1（2回目以降の遅れ） |
+| 5 | Cloud Storage のイベント | 4 | 0 |
 | 6 | ADK の検索ツール | 5 | 1（`VertexAiSearchTool` の併用） |
-| 合計 | | 79 | 12 |
+| 合計 | | 75 | 11 |
 
 ## 自分の理解
 - 索引は元の文書を取り込んで作ったコピーです。元の文書と索引は別のものなので、元の文書を変えただけでは検索の結果は変わりません。取り込みをいつ実行するかが、古い内容が返る期間を決めます。
@@ -1217,7 +1539,7 @@ uv run python -W ignore -I t49_rag.py
 <br>
 
 # おわりに
-RAG では元の文書を変えても索引に取り込むまでは古い内容がエラーなしで返ること、検索の外れや権限の喪失が無関係な答えとして返ることを、実際に検証して確認しました。削除の反映が基盤ごとに違うことと、新しいプロジェクトでは Spanner モードを作れず、予定していた構成で測れなかったことは、動かすまで分かりませんでした。想定が外れたのは役員本人が尋ねたケース、`user_id` が届かない役員の対照、Vertex AI Search の移動と絞り込みの可否、RAG Engine の属性とメタデータ、Cloud Storage のイベントの2回目以降の遅れ、`VertexAiSearchTool` の併用です。`FULL` の完了後も検索が消した文書を返すことは、最初の想定には入っていませんでした。RAG Engine のメタデータによる絞り込みは使えず、指定してもエラーにならないことも分かりました。
+RAG では元の文書を変えても索引に取り込むまでは古い内容がエラーなしで返ること、検索の外れや権限の喪失が無関係な答えとして返ることを、実際に検証して確認しました。削除の反映が基盤ごとに違うことと、新しいプロジェクトでは Spanner モードを作れず、予定していた構成で測れなかったことは、動かすまで分かりませんでした。想定が外れたのは役員本人が尋ねたケース、`user_id` が届かない役員の対照、Vertex AI Search の移動と絞り込みの可否、RAG Engine の属性とメタデータ、`VertexAiSearchTool` の併用です。`FULL` の完了後も検索が消した文書を返すことは、最初の想定には入っていませんでした。RAG Engine のメタデータによる絞り込みは使えず、指定してもエラーにならないことも分かりました。
 
 <br>
 
