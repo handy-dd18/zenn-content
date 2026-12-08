@@ -6,6 +6,8 @@ topics: ["googlecloud", "adk", "rag", "vertexai", "ai"]
 published: true
 publication_name: "ariseanalytics"
 ---
+この記事は[ARISE analytics Advent Calendar 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の8日目の記事です。
+
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK で経費精算の問い合わせエージェントを作り、検索して答える構成（RAG）を足して学ぶ中で、検索の外れや元の文書の更新がエージェントの答えにどう現れるかを実際に検証して確認しました。
 

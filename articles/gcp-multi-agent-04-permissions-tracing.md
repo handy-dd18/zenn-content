@@ -6,6 +6,8 @@ topics: ["googlecloud", "adk", "iam", "cloudtrace", "ai"]
 published: true
 publication_name: "ariseanalytics"
 ---
+この記事は[ARISE analytics Advent Calendar 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の7日目の記事です。
+
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、業務で使うときに欠かせない、権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡を実際に検証して確認しました。
 
