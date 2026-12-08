@@ -3,7 +3,8 @@ title: "ADKのRAG構成の検索と元の文書の更新について実行して
 emoji: "📚"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "rag", "vertexai", "ai"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK で経費精算の問い合わせエージェントを作り、検索して答える構成（RAG）を足して学ぶ中で、検索の外れや元の文書の更新がエージェントの答えにどう現れるかを実際に検証して確認しました。

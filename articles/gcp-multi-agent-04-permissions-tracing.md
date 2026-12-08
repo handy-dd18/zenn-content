@@ -68,7 +68,7 @@ flowchart LR
 | 2 | [専門エージェントの分割単位](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-02-split-unit) | 専門エージェントを同じプロセスで呼ぶ場合と別のプロセスにして呼ぶ場合の違い |
 | 3 | [障害注入](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-03-fault-injection) | 部品に障害を起こしたとき、どのユースケースがどう壊れるか |
 | 4（本記事） | 権限の分離とトレース | 権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡 |
-| 5 | RAG と元の文書の更新 | 検索が外れたり古い版を引いたりしたときの応答と元の文書を更新したときの反映 |
+| 5 | [RAG と元の文書の更新](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-05-rag) | 検索が外れたり古い版を引いたりしたときの応答と元の文書を更新したときの反映 |
 
 3本目は部品が壊れる例として、呼び出し権限を外す場合も扱います。本記事はその権限をエージェントごとに分ける設計と外したときに呼び出し側にどう見えるかを中心に確認します。
 
