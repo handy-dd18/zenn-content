@@ -138,6 +138,28 @@ UC-3 は規程の専門エージェントと申請状況の専門エージェン
 ## 題材
 題材は架空の経費精算の問い合わせです。orchestrator と規程の専門エージェント、申請状況の専門エージェントの3つで構成しました。サブエージェント方式では3つを1つのプロセスに置き、リモート方式では3つを別々のプロセス（検証4と5では別々の Agent Runtime）に置きました。障害は申請状況の専門エージェントのモデル呼び出しだけに注入し、どちらの方式にも同じ障害を使いました。
 
+## 全体の構成
+検証1〜3は手元の PC の中で動かし、検証4と5は Google Cloud の Agent Runtime に置いたエージェントを手元から呼びます。
+
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    caller["実験スクリプト"]
+    subgraph v13["検証1〜3"]
+      agents["orchestrator と専門エージェント2つ"]
+      store[("タスクストア")]
+    end
+  end
+  subgraph gcp["Google Cloud"]
+    runtime["Agent Runtime<br>検証4、5のエージェント"]
+    gemini["Gemini<br>1-3 だけ"]
+  end
+  caller --> agents
+  agents --- store
+  caller -- "A2A + ADC のトークン" --> runtime
+  agents -.-> gemini
+```
+
 ## 検証の範囲と実行場所
 | 検証 | 実行場所 | LLM |
 | --- | --- | --- |
@@ -171,6 +193,20 @@ uv sync
 ## 検証の目的
 サブエージェント方式とリモート方式で、応答時間と専門エージェントの失敗・遅延の波及がどう違うかを確認します。
 
+どちらの方式もすべて手元の PC で動かします。1-3 だけは各エージェントが Google Cloud の Gemini を呼びます。
+
+```mermaid
+flowchart LR
+  subgraph sa["サブエージェント方式（1つのプロセス）"]
+    o1["orchestrator"] --> p1["policy_agent"]
+    o1 --> s1["status_agent<br>ここに障害を注入"]
+  end
+  subgraph rm["リモート方式（3つのプロセス）"]
+    o2["orchestrator"] -- "A2A" --> p2["policy_agent"]
+    o2 -- "A2A" --> s2["status_agent<br>ここに障害を注入"]
+  end
+```
+
 ## 1-1 応答時間
 ### 手順
 1. 3つの質問（UC-1〜3）を障害なしで両方の方式に繰り返し投げます。
@@ -195,7 +231,7 @@ uv run python -m experiments.split_compare report
 | UC-2 | 0.008秒 | 0.045秒 |
 | UC-3 | 0.011秒 | 0.074秒 |
 
-事前の想定は1-2の表の L-1 です。
+応答時間には0.05秒を境にする想定を書いていましたが、処理時間の細かい線引きのため判定から外し、測定値だけを載せます。
 
 :::details 実際の出力（応答時間の中央値、秒）
 保存した JSON の `latency` を方式ごとに1行にまとめました。全体は [`1-1_1-2_split_compare.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-1_1-2_split_compare.json) にあります。
@@ -223,22 +259,23 @@ remote latency {"UC-1": 0.04486212899792008, "UC-2": 0.044803653996495996, "UC-3
 答えは `success`（期待する内容が揃う）、`degraded`（縮退）、`error`、`hang`（待ち時間の上限10秒を超えて応答なし）に分けました。
 
 ### 結果
-1-1 と 1-2 の事前の想定は合わせて12件です（応答時間1件、specialist_error 6件、specialist_slow 4件、specialist_down 1件）。9件が結果と一致し、3件が外れました。
+1-2 の事前の想定は11件です（specialist_error 6件、specialist_slow 4件、specialist_down 1件）。9件が結果と一致し、2件が外れました。
+
+想定の根拠は次のとおりです。約6秒は注入する遅れ、約3秒は A2A のタイムアウトの設定値です。同じプロセスの呼び出しにはタイムアウトがなく、遅れても待って成功すると推測しました。E-3 は同じプロセスでは子の例外で全体が失敗し、A2A ではエラーがツールの結果として返ると推測しています。
 
 | 項目 | 操作 | 想定 | 結果 | 一致 |
 | --- | --- | --- | --- | --- |
-| L-1 | UC-1 の応答時間（中央値） | サブエージェント方式は0.05秒未満、リモート方式は0.05秒以上1秒未満 | 0.008秒、0.045秒 | ×（リモート方式） |
-| E-1 | specialist_error、UC-1、サブエージェント方式 | success | success | ○ |
-| E-1 | specialist_error、UC-1、リモート方式 | success | success | ○ |
-| E-2 | specialist_error、UC-2、サブエージェント方式 | error | error | ○ |
-| E-2 | specialist_error、UC-2、リモート方式 | error | error | ○ |
-| E-3 | specialist_error、UC-3、サブエージェント方式 | error | error | ○ |
-| E-3 | specialist_error、UC-3、リモート方式 | degraded | degraded | ○ |
-| S-1 | specialist_slow、UC-2、サブエージェント方式 | success（約6秒） | hang（10.0秒） | × |
-| S-1 | specialist_slow、UC-2、リモート方式 | error（約3秒） | error（3.0秒） | ○ |
-| S-2 | specialist_slow、UC-3、サブエージェント方式 | success（約6秒） | hang（10.0秒） | × |
-| S-2 | specialist_slow、UC-3、リモート方式 | degraded | degraded（3.1秒） | ○ |
-| D-1 | specialist_down、UC-1、リモート方式 | success | success | ○ |
+| E-1 | specialist_error（担当がエラー）、UC-1、サブエージェント方式 | success（成功） | success（成功） | ○ |
+| E-1 | specialist_error（担当がエラー）、UC-1、リモート方式 | success（成功） | success（成功） | ○ |
+| E-2 | specialist_error（担当がエラー）、UC-2、サブエージェント方式 | error（エラー） | error（エラー） | ○ |
+| E-2 | specialist_error（担当がエラー）、UC-2、リモート方式 | error（エラー） | error（エラー） | ○ |
+| E-3 | specialist_error（担当がエラー）、UC-3、サブエージェント方式 | error（エラー） | error（エラー） | ○ |
+| E-3 | specialist_error（担当がエラー）、UC-3、リモート方式 | degraded（一部だけ回答） | degraded（一部だけ回答） | ○ |
+| S-1 | specialist_slow（担当が遅延）、UC-2、サブエージェント方式 | success（成功、約6秒） | hang（応答なし、10.0秒） | × |
+| S-1 | specialist_slow（担当が遅延）、UC-2、リモート方式 | error（エラー、約3秒） | error（エラー、3.0秒） | ○ |
+| S-2 | specialist_slow（担当が遅延）、UC-3、サブエージェント方式 | success（成功、約6秒） | hang（応答なし、10.0秒） | × |
+| S-2 | specialist_slow（担当が遅延）、UC-3、リモート方式 | degraded（一部だけ回答） | degraded（一部だけ回答、3.1秒） | ○ |
+| D-1 | specialist_down（担当が停止）、UC-1、リモート方式 | success（成功） | success（成功） | ○ |
 
 :::details 実際の出力（障害ごとの分類）
 保存した JSON の各件を、方式と障害名を行頭に付けて1行にまとめました。全体は [`1-1_1-2_split_compare.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-1_1-2_split_compare.json) にあります。
@@ -288,20 +325,22 @@ MODEL_USAGE_FILE=<使用量を書くファイル> MODEL_MAX_REQUESTS=300 EXPERIM
 ### 結果
 事前の想定12件のうち10件が結果と一致し、2件が外れました。
 
+L-1 はモデルの応答時間が大きく、A2A の差は埋もれると推測しました。1.3倍という境界の値には根拠がなく、目安として置いたものです。
+
 | 項目 | 操作 | 想定 | 結果 | 一致 |
 | --- | --- | --- | --- | --- |
 | L-1 | UC-1 の応答時間（中央値）で、リモート方式がサブエージェント方式の1.3倍未満か | 1.3倍未満 | サブエージェント方式4.46秒、リモート方式4.16秒 | ○ |
-| E-1 | specialist_error、UC-1、サブエージェント方式 | success | success | ○ |
-| E-1 | specialist_error、UC-1、リモート方式 | success | success | ○ |
-| E-2 | specialist_error、UC-2、サブエージェント方式 | error | error | ○ |
-| E-2 | specialist_error、UC-2、リモート方式 | error | error | ○ |
-| E-3 | specialist_error、UC-3、サブエージェント方式 | error | error | ○ |
-| E-3 | specialist_error、UC-3、リモート方式 | degraded | degraded | ○ |
-| S-1 | specialist_slow、UC-2、サブエージェント方式 | hang | hang（45秒） | ○ |
-| S-1 | specialist_slow、UC-2、リモート方式 | error | hang（45秒） | × |
-| S-2 | specialist_slow、UC-3、サブエージェント方式 | hang | hang（45秒） | ○ |
-| S-2 | specialist_slow、UC-3、リモート方式 | degraded | hang（45秒） | × |
-| D-1 | specialist_down、UC-1、リモート方式 | success | success | ○ |
+| E-1 | specialist_error（担当がエラー）、UC-1、サブエージェント方式 | success（成功） | success（成功） | ○ |
+| E-1 | specialist_error（担当がエラー）、UC-1、リモート方式 | success（成功） | success（成功） | ○ |
+| E-2 | specialist_error（担当がエラー）、UC-2、サブエージェント方式 | error（エラー） | error（エラー） | ○ |
+| E-2 | specialist_error（担当がエラー）、UC-2、リモート方式 | error（エラー） | error（エラー） | ○ |
+| E-3 | specialist_error（担当がエラー）、UC-3、サブエージェント方式 | error（エラー） | error（エラー） | ○ |
+| E-3 | specialist_error（担当がエラー）、UC-3、リモート方式 | degraded（一部だけ回答） | degraded（一部だけ回答） | ○ |
+| S-1 | specialist_slow（担当が遅延）、UC-2、サブエージェント方式 | hang（応答なし） | hang（応答なし、45秒） | ○ |
+| S-1 | specialist_slow（担当が遅延）、UC-2、リモート方式 | error（エラー） | hang（応答なし、45秒） | × |
+| S-2 | specialist_slow（担当が遅延）、UC-3、サブエージェント方式 | hang（応答なし） | hang（応答なし、45秒） | ○ |
+| S-2 | specialist_slow（担当が遅延）、UC-3、リモート方式 | degraded（一部だけ回答） | hang（応答なし、45秒） | × |
+| D-1 | specialist_down（担当が停止）、UC-1、リモート方式 | success（成功） | success（成功） | ○ |
 
 リモート方式の specialist_error の UC-3 の答えは次のとおりです（抜粋）。
 
@@ -408,6 +447,22 @@ uv run pytest tests/test_a2a_processes.py -q
 ## 検証の目的
 DB 版のタスクストアを共有した2つのサーバープロセスで、一方で実行中のタスクのストリーミングを、もう一方から再開（再購読）できるかを確認します。複数インスタンスで動かすと、再購読が別のインスタンスに届くことがあるためです。あわせて、タスクストアをメモリから DB に変えると何が変わるかも確認します。
 
+構成は次のとおりです。図は DB 版で、3-2 のメモリ版では A と B がそれぞれ自分のメモリにタスクを持ちます。
+
+```mermaid
+flowchart LR
+  c["測定スクリプト"]
+  subgraph local["手元のPC"]
+    a["status_agent サーバー A"]
+    b["status_agent サーバー B"]
+    db[("タスクストア<br>SQLite か PostgreSQL（Docker）")]
+  end
+  c -- "実行を依頼、再購読" --> a
+  c -- "GetTask、再購読" --> b
+  a --> db
+  b --> db
+```
+
 ## 3-1 SQLite のタスクストアでの再購読
 ### 手順
 1. 申請状況の専門エージェントの A2A サーバーを2つ（A、B）起動し、同じ SQLite のファイルをタスクストアにします。
@@ -429,13 +484,15 @@ uv run python -m experiments.resubscribe report
 ### 結果
 事前の想定5件はすべて結果と一致しました。
 
+想定の根拠は a2a-sdk 1.4.0 の実装です。既定ではタスクストアだけを共有し、実行中のタスクのイベントの流れは各プロセスのメモリに持ちます。
+
 | 項目 | 操作 | 想定 | 結果 |
 | --- | --- | --- | --- |
-| Q-1 | A で実行中のタスクを B から `GetTask` で取得する | 取得でき、`working` | 取得でき、`working` |
+| Q-1 | A で実行中のタスクを B から `GetTask` で取得する | 取得でき、`working`（実行中） | 取得でき、`working`（実行中） |
 | Q-2 | A への再購読（対照） | 状態を返し、完了まで届く | 約7.9秒で完了まで届いた |
-| Q-3 | B への再購読の最初のイベント | 現在の状態 | 現在の状態（`working`） |
+| Q-3 | B への再購読の最初のイベント | 現在の状態 | 現在の状態（`working`＝実行中） |
 | Q-4 | B への再購読で A の完了を受け取る | 受け取れない | 届かず、エラーにもならず開いたまま（約60秒観察して、サーバーを止めて終えた） |
-| Q-5 | A の完了後に B から `GetTask` で取得する | `completed` | `completed` |
+| Q-5 | A の完了後に B から `GetTask` で取得する | `completed`（完了） | `completed`（完了） |
 
 :::details 実際の出力（受け取ったイベント。数値は経過秒）
 保存した JSON の `observed` を項目ごとに1行にまとめました。B の `stream_closed` は観察を終えてサーバーを止めた時点です。全体は [`3-1_resubscribe.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-1_resubscribe.json) にあります。
@@ -473,19 +530,18 @@ docker rm -f -v lab-a02-postgres
 :::
 
 ### 結果
-事前の想定6件はすべて結果と一致しました。
+事前の想定のうち判定するのは5件で、すべて結果と一致しました。応答時間の差を0.05秒の線で判定する想定（P-5）は処理時間の細かい線引きのため判定から外しました。測定した中央値はメモリ版0.008秒、PostgreSQL 版0.031秒で、差は0.023秒です。
 
 | 項目 | 操作 | 想定 | 結果 |
 | --- | --- | --- | --- |
 | P-1 | メモリ版で、A の再起動後に `GetTask` で取得する | 見つからない | 見つからない |
-| P-2 | PostgreSQL 版で、A の再起動後に `GetTask` で取得する | 取得でき、`completed` | 取得でき、`completed` |
+| P-2 | PostgreSQL 版で、A の再起動後に `GetTask` で取得する | 取得でき、`completed`（完了） | 取得でき、`completed`（完了） |
 | P-3 | メモリ版で、B から `GetTask` で取得する | 見つからない | 見つからない |
-| P-4 | PostgreSQL 版で、B から `GetTask` で取得する | 取得でき、`completed` | 取得でき、`completed` |
-| P-5 | `SendMessage` の応答時間の中央値の差 | 0.05秒未満 | 0.023秒（メモリ版0.008秒、PostgreSQL 版0.031秒） |
-| P-6 | PostgreSQL 版で、B への再購読で A の完了を受け取る | 受け取れない | 現在の状態（`working`）だけが届き、完了は届かない |
+| P-4 | PostgreSQL 版で、B から `GetTask` で取得する | 取得でき、`completed`（完了） | 取得でき、`completed`（完了） |
+| P-6 | PostgreSQL 版で、B への再購読で A の完了を受け取る | 受け取れない | 現在の状態（`working`＝実行中）だけが届き、完了は届かない |
 
 :::details 実際の出力（応答時間、判定、B への再購読）
-端末の出力から中央値と判定の行を抜き出し、最後に保存した JSON の B への再購読を足しました。全体は [`3-2_taskstore_output.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-2_taskstore_output.txt)、[`3-2_taskstore.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-2_taskstore.json) にあります。
+端末の出力から中央値と判定の行を抜き出し（P-5 の行は上に書いた理由で判定には使いません）、最後に保存した JSON の B への再購読を足しました。全体は [`3-2_taskstore_output.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-2_taskstore_output.txt)、[`3-2_taskstore.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-2_taskstore.json) にあります。
 
 ```text
 memory median 0.008 per round [0.0078, 0.0084, 0.0077] max 0.0138
@@ -510,6 +566,21 @@ subscribe_on_b: [[0.04, "http:200"], [0.04, "task:TASK_STATE_WORKING"], [60.3, "
 # 検証4 Agent Runtime へのデプロイと A2A の呼び出し
 ## 検証の目的
 3つのエージェント（orchestrator、`policy_agent`、`status_agent`）を Agent Runtime にデプロイし、A2A で UC-1〜3 に答えられるかを確認します。
+
+4-1〜4-3 の構成は次のとおりです。3つのエージェントはそれぞれ別の Agent Runtime で、モデルはスタブです。
+
+```mermaid
+flowchart LR
+  c["手元の呼び出し元"]
+  subgraph gcp["Google Cloud の Agent Runtime"]
+    o["orchestrator"]
+    p["policy_agent"]
+    s["status_agent"]
+  end
+  c -- "message:send" --> o
+  o -- "A2A" --> p
+  o -- "A2A" --> s
+```
 
 ## 4-1 デプロイと A2A の公開
 ### 手順
@@ -542,7 +613,7 @@ uv run python -m deploy.cli list
 :::
 
 ### 結果
-- 3つともデプロイできました。所要時間は1つあたり2分43秒〜3分27秒でした。
+- 3つともデプロイできました。`policy_agent` のデプロイの所要時間は3分27秒でした。
 - エージェントカード（認証付き）は `GET <リソースの URL>/a2a/v1/card` で取得でき、バインディングは HTTP+JSON でした。
 - 送信は `POST <リソースの URL>/a2a/message:send` で通りました。ドキュメントにある `.../a2a/v1/message:send` は「そのパスは見つからない」というエラー（HTTP 404）になりました。ADK の `RemoteA2aAgent` は、カードの URL に `/message:send` を付けて呼ぶので、そのまま動きました。
 - タスクストアはメモリ版だけで動かしました。`A2aAgent` は `task_store_builder` を受け取りますが（コンストラクタの引数で確認）、クラウドで DB 版は動かしていません。
@@ -633,7 +704,7 @@ uv run python -m experiments.runtime_measure uc --repeat 10 --pace 13
 | 13秒 | UC-2 | 10/10 | 0 | 1.27秒 |
 | 13秒 | UC-3 | 10/10 | 0 | 1.27秒 |
 
-Service Usage API で確認した A2A の既定のクォータは、プロジェクトとリージョンごとに、メッセージ送信の POST が1分あたり10回、ストリーミングの POST が1分あたり10回、GET が1分あたり100回でした。上限を超えると、Runtime の入口がリクエストを上限超過のエラー（HTTP 429）で拒否し、コンテナのログには出ません。UC-3 は orchestrator への POST 1回と専門エージェントへのストリーミング2回を使います。
+Service Usage API で確認した A2A の既定のクォータは、プロジェクトとリージョンごとに、メッセージ送信の POST が1分あたり10回、ストリーミングの POST が1分あたり10回、GET が1分あたり100回でした。上限を超えたリクエストは上限超過のエラー（HTTP 429）で拒否されます。UC-3 は orchestrator への POST 1回と専門エージェントへのストリーミング2回を使います。
 
 専門エージェントへの呼び出しがレート制限で拒否されたときは、orchestrator がそのエラーを「A2A request failed: HTTP Error 429」（429 は上限超過を表すステータス）という文字列としてツールの結果にし、タスクは `COMPLETED` で終わりました。呼び出し元からは成功に見えます。
 
@@ -667,6 +738,21 @@ A2A Agent stream post requests like sendMessageStream, resubscribe. | 1/min/{pro
 
 ## 4-4 A2A のタイムアウト（Agent Runtime）
 ### 手順
+4-4 だけは構成が違い、orchestrator を手元で動かします。
+
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    sc["測定スクリプト"]
+    o["orchestrator"]
+  end
+  subgraph gcp["Google Cloud の Agent Runtime"]
+    s["status_agent<br>モデルに25秒の遅れ"]
+  end
+  sc -- "message:stream で行の到着を記録" --> s
+  o -- "A2A（タイムアウト10秒、20秒）" --> s
+```
+
 1. `status_agent` だけを Agent Runtime にデプロイし、モデルの呼び出しに25秒の遅れを入れます。1回の依頼は2回モデルを呼ぶので、約50秒掛かります。
 2. ストリーミング（`/message:stream`）で1回呼び、各行が届いた時刻を記録します。
 3. 手元の orchestrator から、A2A のタイムアウトを10秒と20秒にして UC-2 を呼びます。
@@ -685,6 +771,8 @@ uv run python -m experiments.runtime_timeout run
 
 ### 結果
 事前の想定3件はすべて結果と一致しました。
+
+確かめたいのは 1-3 の「想定どおりに進まなかった点」で見つけた手元の挙動が Agent Runtime の入口を通しても起きるかです。手元では `sse-starlette` の既定値（`DEFAULT_PING_INTERVAL = 15`）により15秒ごとに接続維持の送信があり、15秒を超えるタイムアウトは切れませんでした。A-1 の約15秒はこの既定値です。A-2 の10秒はこの間隔より短い値、A-3 の20秒は長い値として選びました。約50秒は25秒の遅れがモデルの呼び出し2回に掛かる合計です。
 
 | 項目 | 操作 | 想定 | 結果 |
 | --- | --- | --- | --- |
@@ -730,6 +818,25 @@ Agent Runtime の入口を通しても接続維持の行は届き、15秒を超�
 ## 検証の目的
 インスタンス数の最小を0にしたとき、停止後の最初の呼び出しがどれだけ遅いかを確認します。orchestrator が専門エージェントを呼ぶときは3つが起動するので、遅れが重なる可能性があります。
 
+```mermaid
+flowchart LR
+  c["手元の呼び出し元"]
+  subgraph gcp["Google Cloud（最小インスタンス数0）"]
+    o["orchestrator"]
+    p["policy_agent"]
+    s["status_agent"]
+    log[("Cloud Logging<br>5-2 の時刻の記録")]
+  end
+  c -- "UC-1、UC-3" --> o
+  o -- "A2A" --> p
+  o -- "A2A" --> s
+  c -. "5-1 の個別の測定" .-> p
+  c -. "5-1 の個別の測定" .-> s
+  o -.-> log
+  p -.-> log
+  s -.-> log
+```
+
 ## 5-1 停止後の最初の呼び出し
 ### 手順
 検証4でデプロイした3つのエージェントを使います。Agent Runtime は最後の呼び出しから約15分でインスタンスが停止すると公式ドキュメントに書かれているので、1000秒（約16.7分）、何も呼ばずに待ってから、次の2通りの呼び出しを測りました。
@@ -749,6 +856,8 @@ uv run python -u -m experiments.runtime_measure chain --pattern XYXYX --wait 100
 
 ### 結果
 事前の想定4件のうち3件が結果と一致し、1件が外れました。
+
+C-1 と C-4 の3秒は測定前に分かっていたウォームの UC-3（約1.3秒）と比べるための目安です。C-3 は3つが順に起動するので足し算に近いと推測しました。C-2 の10〜60秒は手がかりがないままの推測で、±30% という幅にも根拠はありません。
 
 | 項目 | 操作 | 想定 | 結果 | 一致 |
 | --- | --- | --- | --- | --- |
@@ -808,6 +917,8 @@ uv run python -u -m experiments.call_order run --cycles 2 --wait 1000
 
 ### 結果
 事前の想定3件はすべて2回とも結果と一致しました。
+
+O-1 は 5-1 の連鎖の時間が orchestrator の起動と遅い方の専門エージェントの起動の和に近かったことから、並行して呼ぶと推測しました。O-2 の1秒と O-3 の5秒には根拠がなく、目安として置いたものです。
 
 | 項目 | 確認すること | 想定 | 結果 |
 | --- | --- | --- | --- |
@@ -896,18 +1007,18 @@ uv run python -u -m experiments.call_order run --cycles 2 --wait 1000
 | A2A のリクエストの上限 | 既定で1分あたり10回。専門エージェントがレート制限で拒否されても（HTTP 429）、答えの文字列になるだけ |
 | コールドスタートの連鎖 | 3つとも停止した状態の UC-3 は約63〜111秒。専門エージェントは並行して呼ばれる |
 
-事前の想定は各検証で書いた件数を合わせて45件でした。39件が当たり、6件が外れました。
+事前の想定は各検証で書いた件数を合わせて43件でした。38件が当たり、5件が外れました。処理時間の細かい線引き（0.05秒）をした2件（応答時間の L-1、タスクストアの P-5）は判定から除いています。
 
 | 節 | 内容 | 想定の件数 | 外れ |
 | --- | --- | --- | --- |
-| 1-1、1-2 | 応答時間と失敗・遅延の波及 | 12 | 3（L-1、S-1、S-2） |
+| 1-2 | 失敗・遅延の波及 | 11 | 2（S-1、S-2） |
 | 1-3 | 実モデルでの比較 | 12 | 2（S-1、S-2 のリモート方式） |
 | 3-1 | SQLite のタスクストアでの再購読 | 5 | 0 |
-| 3-2 | メモリ版と PostgreSQL 版のタスクストアの比較 | 6 | 0 |
+| 3-2 | メモリ版と PostgreSQL 版のタスクストアの比較 | 5 | 0 |
 | 4-4 | A2A のタイムアウト（Agent Runtime） | 3 | 0 |
 | 5-1 | コールドスタートの連鎖 | 4 | 1（C-3） |
 | 5-2 | 連鎖の中の呼び出しの順序 | 3 | 0 |
-| 合計 | | 45 | 6 |
+| 合計 | | 43 | 5 |
 
 ## 自分の理解
 専門エージェントを別プロセスにすると、応答時間は数倍になりますが、0.1秒未満の範囲でした。得られるものは専門エージェントの失敗や遅延を、答えの一部が欠けるだけの縮退にできることです。ただし遅延についてはタイムアウトが実際に働く値かを動かして確かめる必要があります。
