@@ -3,7 +3,8 @@ title: "ADKのマルチエージェントの障害時の挙動について実行
 emoji: "💥"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "a2a", "faultinjection", "ai"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、部品に障害が起きたときに、どのユースケースがどう壊れるのかを実際に検証して確認しました。
