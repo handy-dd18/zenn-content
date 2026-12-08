@@ -6,7 +6,7 @@ topics: ["aws", "s3tables", "iceberg", "athena", "spark"]
 published: true
 publication_name: "ariseanalytics"
 ---
-この記事は[アドベントカレンダー 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の3日目の記事です。
+この記事は[ARISE analytics Advent Calendar 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の3日目の記事です。
 
 # はじめに
 本記事は Amazon S3 Tables で AWS Glue Data Catalog の Apache Hive テーブルを Apache Iceberg テーブルへ移行する機能（マネージド移行）の検証です。機能の概要は[1本目の記事](https://zenn.dev/ariseanalytics/articles/s3tables-hive-migration-policy)で紹介しています。
