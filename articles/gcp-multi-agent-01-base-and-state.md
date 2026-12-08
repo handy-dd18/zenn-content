@@ -104,7 +104,7 @@ flowchart LR
 
 | 記憶の保存先 | 日本語の質問での検索結果 |
 | --- | --- |
-| インメモリ | 区切り記号の間の塊の一部では見つからない |
+| インメモリ | 質問の言葉が、保存した文の中にそのままの並びで無いと見つからない |
 | Firestore | 何も見つからない（日本語だけの文は保存されない） |
 | Memory Bank（既定の埋め込みモデル） | 記憶は返るが、どの記憶も距離が同じで、内容の近い順に並ばない |
 | Memory Bank（多言語の埋め込みモデル） | 試した4問は、対応する記憶が1位 |
@@ -362,7 +362,7 @@ flowchart LR
 - M-5: サービスを作り直して検索する
 - P-1: 英語の文を書き込んだプロセスを終了し、別のプロセスから検索する
 
-M-2 から M-5 の「見つからない」は日本語では何を検索しても見つからないため、それだけでは分離や消失を確かめたことになりません。そこで、想定なしの対照として英語の文でも M-1 から M-5 と同じ検索をしました（P-1 は英語の文での確認です）。
+M-2 から M-5 の「見つからない」は、同じ利用者の M-1 でも見つからなかったため、それだけでは分離や消失を確かめたことになりません。そこで、想定なしの対照として英語の文でも M-1 から M-5 と同じ検索をしました（P-1 は英語の文での確認です）。
 
 :::details 実行したコマンド
 ファイル: [`memory_ops.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/memory_ops.py)、[`persistence.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/01-base-and-state/persistence.py)、[`state.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/state.py)
@@ -447,7 +447,24 @@ uv run python -m experiments.memory_ops report
 :::
 
 ### 分かったこと
-`InMemoryMemoryService` は文を正規表現の `\w+` で語に区切り、語が完全に一致する記憶を返します（[ソース](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/memory/in_memory_memory_service.py)。英字と日本語が混ざった塊は、英字の部分も別の語になります）。日本語は読点や句点で区切られた塊が1つの語になるため、「領収書の宛名」のような塊の一部では一致しません。記憶はプロセスのメモリにあるので、書き込んだプロセスが終了すると使えません。
+`InMemoryMemoryService` は、意味ではなく文字の一致で検索します（`google-adk` 2.15.1 の[ソース](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/memory/in_memory_memory_service.py)）。文と質問を正規表現の `\w+` で語に区切るため、日本語は読点や句点で区切られた塊が1つの語になります。日本語の語は、保存した文の中にその並びのまま含まれていれば一致します。「領収書の宛名」は、保存した文では「領収書は会社名の宛名」となっていてこの並びが無いので、見つかりません。「領収書」や「宛名」だけなら見つかります。英字と日本語が混ざった塊は、英字の部分も別の語になります。
+
+:::details 実行の出力（抜粋）
+元のファイル: [`1-2_partial_query.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/01-base-and-state/logs/1-2_partial_query.txt)、コード: [`partial_query.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/01-base-and-state/partial_query.py)
+
+```text
+google-adk 2.15.1
+領収書の宛名 not_found
+領収書 found
+宛名 found
+会社名の宛名 found
+レシートの名義はどうしていたか not_found
+```
+
+`found` は見つかる、`not_found` は見つからない、を表します。
+:::
+
+記憶はプロセスのメモリにあるので、書き込んだプロセスが終了すると使えません。
 
 <br>
 
@@ -1349,7 +1366,7 @@ multilingual / 量子力学: meeting 0.9791, lunch 1.0122, commute 1.0302, recei
 | Firestore（実環境）の会話履歴と記憶 | 再起動後も残る（記憶は英語の文のみ） |
 | Memory Bank の記憶 | 再起動後も再デプロイ後も残る |
 | Memory Bank の記憶の生成 | サービスアカウントに6つの権限が足りないと、API が成功しても記憶にならない文が出る。権限を足すと4文とも生成された |
-| インメモリの記憶の日本語検索 | 区切り記号の間の塊の一部では見つからない |
+| インメモリの記憶の日本語検索 | 質問の言葉が、保存した文の中にそのままの並びで無いと見つからない |
 | Firestore の記憶の日本語検索 | 英字のない文は保存されない |
 | Memory Bank の日本語検索 | 既定のモデルでは距離が区別されず、多言語のモデルでは区別される |
 
@@ -1373,13 +1390,23 @@ multilingual / 量子力学: meeting 0.9791, lunch 1.0122, commute 1.0302, recei
 <br>
 
 # 運用上の考慮点
-- インメモリの保存先は履歴が消えてもエラーが出ません。インスタンスが0台になる構成では、停止のたびに会話を忘れます。
-- 日本語で記憶を使う場合は保存できることとは別に、検索で目的の記憶が上位になるかを確かめる必要があります。複数の記憶を入れて確かめないと、1件が返るだけで動いているように見えます。
-- 検索は無関係な記憶も返すことがあります。
-- 埋め込みモデルは Memory Bank を作るときに指定しました。
-- Agent Runtime で Sessions と Memory Bank を使うときは、ランタイムのサービスアカウントに、`roles/aiplatform.user` だけでは権限が足りず、検証3の6つの権限を足すと失敗がなくなりました。足りないと、一部の呼び出しだけが、権限がないとして拒否されます（HTTP 403）。クライアントには `FAILED_PRECONDITION` や `AttributeError` として見えるため、ランタイムのログで本当のエラーを確認します。
-- 記憶の生成は権限エラーなどで失敗しても、`async_add_session_to_memory` は成功を返します。生成された記憶を一覧で取得するか、ランタイムのログで `Background ingest_events task failed` を確認する必要があります。
-- Memory Bank は日本語の文を英語の文にして記憶することがありました。日本語の質問で検索したときの距離にも影響します。
+## 製品やライブラリの仕様
+確認した版の範囲で、別の実装でも当てはまる内容です。
+
+- インメモリの保存先（ADK の `InMemorySessionService`、`InMemoryMemoryService`、a2a-sdk の `InMemoryTaskStore`）は、プロセスのメモリに置くため、プロセスが終了すると消えます。また、ADK の `A2aAgentExecutor`（2.15.1）は、指定されたセッションが無いと新しく作るので、履歴が消えてもエラーになりません。
+- ADK の `VertexAiMemoryBankService`（2.14.1）は、記憶の生成の依頼をバックグラウンドのタスクとして実行し、失敗はログに `Background ingest_events task failed` と出すだけです。このため、権限エラーで失敗しても `async_add_session_to_memory` は成功を返します。生成された記憶を一覧で取得するか、ランタイムのログで確認する必要があります。追加の引数を渡して別の生成方法を使う場合は、確認していません。
+- Memory Bank の類似検索の API は、返す件数の上限を `top_k` で指定し、指定しないと最大3件です（Google Cloud の SDK の説明）。件数の上限であり、関係の薄さで除く指定ではないため、検証4では無関係な記憶も返りました。
+- Memory Bank の埋め込みモデルは、指定しないと `text-embedding-005` になります（Google Cloud の SDK の説明）。
+- `roles/aiplatform.user` には、セッションの取得・作成、イベントの追加・一覧、記憶の検索・生成の権限が含まれていませんでした（Google Cloud の IAM。この検証の時点のロール定義）。
+
+## 今回の構成に依存すること
+検証コードの作りや、設定の選び方で変わる内容です。
+
+- 停止のたびに会話を忘れるかは、保存先と、インスタンス数の設定に依存します。インメモリを使い、インスタンスが0台になる設定（この検証では最小0）にした場合に起きます。
+- ランタイムの権限の不足は、自分で用意したサービスアカウントを指定してデプロイしたことに依存します（Google が管理するサービスエージェント用のロールには、これらの権限が含まれています）。この構成では、6つの権限を足すと失敗がなくなりました。サービスアカウントを指定しない場合の動きは、確認していません。
+- 権限の不足がクライアントに `FAILED_PRECONDITION` や `AttributeError` として見えたのは、この検証の呼び出し方と SDK の版での結果です。他の版は確認していません。ランタイムのログで、本当のエラーを確認します。
+- 日本語の記憶が目的の順に並ぶかは、選んだ埋め込みモデルに依存しました。この検証は既定のモデルのエージェントと、Terraform でモデルを指定した Memory Bank の比較で、4件の記憶の範囲です。使う言語の文で、複数の記憶を入れて確かめる必要があります。1件だけでは、それが返るので動いているように見えます。
+- Memory Bank が日本語の文を英語の文にして記憶することがありました。製品の仕様かどうかは、確認していません。日本語で保存されたデプロイと英語で保存されたデプロイでは、検索の距離の出方が違いました。
 
 :::message
 注意: 次のことは確かめていません。
