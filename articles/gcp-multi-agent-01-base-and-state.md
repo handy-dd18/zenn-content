@@ -29,6 +29,35 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 | 検証3 | マネージド（Sessions と Memory Bank） | Agent Runtime のインスタンス停止と再デプロイのあとに残るか。日本語の質問で記憶を検索できるか |
 | 検証4 | Memory Bank の埋め込みモデル | 検証3で見つかった日本語の検索の問題が、埋め込みモデルで変わるか |
 
+```mermaid
+flowchart LR
+  subgraph local["手元（ローカル）"]
+    sv["検証1・2: A2A サーバー（会話履歴・タスク）と<br>検証スクリプト（記憶）<br>LLM はスタブ"]
+    mem[("インメモリ")]
+    db[("SQLite")]
+    emu[("Firestore エミュレータ")]
+    cli["検証3・4: 検証スクリプト"]
+  end
+  subgraph gcp["Google Cloud"]
+    fs[("Firestore")]
+    rt["検証3: Agent Runtime<br>単体のエージェント"]
+    ss[("Sessions")]
+    mb[("Memory Bank")]
+    llm["Gemini"]
+    mb4[("検証4: Memory Bank<br>モデル違いの2つ")]
+  end
+  sv --> mem
+  sv --> db
+  sv --> emu
+  sv --> fs
+  cli --> rt
+  cli --> mb
+  rt --> ss
+  rt --> mb
+  rt --> llm
+  cli --> mb4
+```
+
 ## 事前の想定と検証の進め方
 動かす前に結果の想定を書いてコミットしました。想定の1件は1つの操作について、実行前に「こうなるはず」と書いた期待する結果です（たとえば「インメモリで再起動すると、セッションのイベントが消える」）。各検証の表では、1行を1件として想定と結果を並べています。検証したあとで想定と結果を突き合わせます。想定が外れた箇所は理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
 
@@ -183,6 +212,21 @@ A2A サーバーを再起動したとき、会話履歴とタスクが残るか�
 
 ## 1-1 再起動後の会話履歴とタスク
 ### 手順
+```mermaid
+flowchart LR
+  c["検証スクリプト"] -->|A2A リクエスト| sv
+  subgraph local["手元（ローカル）"]
+    c
+    subgraph sv["A2A サーバーのプロセス（再起動する）"]
+      ag["専門エージェント<br>LLM はスタブ"]
+      mem[("インメモリ<br>セッションとタスク")]
+    end
+    db[("SQLite のファイル<br>セッションとタスク")]
+  end
+  ag -->|設定が memory| mem
+  ag -->|設定が sqlite| db
+```
+
 1. 保存先の設定（セッションとタスクの保存先）を指定して、A2A サーバーを起動します。
 2. 「宿泊費の上限を教えて」を送ります。セッションとタスクが作られます。
 3. セッションのイベント数と、タスクを取得できるかを記録します。
@@ -226,6 +270,16 @@ uv run python -m experiments.restart report
 
 ## 1-2 インメモリの記憶の検索
 ### 手順
+```mermaid
+flowchart LR
+  subgraph local["手元（ローカル）"]
+    q["1つのプロセス<br>M-1 から M-5"] --> m0[("InMemoryMemoryService")]
+    w["P-1: 書き込む<br>プロセス"] --> m1[("InMemoryMemoryService")]
+    w -.->|終了後に起動| r["P-1: 検索する<br>プロセス"]
+    r --> m2[("InMemoryMemoryService<br>起動時は空")]
+  end
+```
+
 `InMemoryMemoryService` に記憶を1件書き込み、次の6つの条件で検索しました。事前の想定は6件で結果は「結果」の表に示します。
 
 - M-1: 「領収書の宛名」で検索する
@@ -277,6 +331,23 @@ Firestore をセッションと記憶の保存先にしたとき、再起動後�
 
 ## 2-1 再起動後の会話履歴
 ### 手順
+```mermaid
+flowchart LR
+  subgraph local["手元（ローカル）"]
+    c["検証スクリプト"] -->|A2A リクエスト| sv
+    subgraph sv["A2A サーバーのプロセス（再起動する）"]
+      ag["専門エージェント<br>LLM はスタブ"]
+      ts[("タスク: インメモリ")]
+    end
+    emu[("Firestore エミュレータ<br>セッション")]
+  end
+  subgraph gcp["Google Cloud"]
+    fs[("Firestore（実環境）<br>セッション")]
+  end
+  ag -->|エミュレータで検証| emu
+  ag -->|実環境で検証| fs
+```
+
 検証1の再起動の手順でセッションの保存先だけを Firestore にしました。タスクの保存先は、Firestore の実装がないため、インメモリのままです。手元のエミュレータと、Google Cloud 上の実環境の Firestore の両方で検証しました。事前の想定は4件です（記憶の検索に関する想定は 2-2 に書きます）。
 
 :::details 実行したコマンド
@@ -325,6 +396,24 @@ Firestore にセッションを置くと再起動後もイベントが残り、�
 
 ## 2-2 Firestore の記憶の検索
 ### 手順
+```mermaid
+flowchart LR
+  subgraph local["手元（ローカル）"]
+    m["M-1 から M-5 の<br>書き込みと検索"]
+    a["書き込むプロセス<br>書いたら終了"]
+    b["後で起動する<br>検索プロセス"]
+    emu[("Firestore エミュレータ")]
+  end
+  subgraph gcp["Google Cloud"]
+    fs[("Firestore（実環境）")]
+  end
+  m --> emu
+  a --> emu
+  b --> emu
+  a --> fs
+  b --> fs
+```
+
 次の2つを確認しました。事前の想定は8件です。
 
 1. エミュレータで検証1-2と同じ5つの条件（M-1 から M-5）で、日本語の記憶を検索します。
@@ -380,6 +469,26 @@ words = re.findall(r"[A-Za-z]+", text.lower())
 # 検証3 マネージドの Sessions と Memory Bank
 ## 検証の目的
 Agent Runtime にマネージドの Sessions と Memory Bank を使うエージェントをデプロイし、インスタンスの停止と起動、再デプロイのあとに会話履歴と記憶が残るかを確認します。残った記憶を日本語の質問で取り出せるかも確認します。
+
+```mermaid
+flowchart LR
+  subgraph local["手元（ローカル）"]
+    c["検証スクリプト"]
+  end
+  subgraph gcp["Google Cloud"]
+    subgraph rt["Agent Runtime（停止と起動、再デプロイをする）"]
+      ag["単体のエージェント<br>PreloadMemoryTool"]
+    end
+    ss[("Sessions")]
+    mb[("Memory Bank")]
+    llm["Gemini 3.5 Flash-Lite"]
+  end
+  c -->|質問、セッション操作、記憶の生成| ag
+  c -->|記憶の一覧と距離の取得| mb
+  ag --> ss
+  ag --> mb
+  ag --> llm
+```
 
 ## 3-1 デプロイの設定
 `SESSION_BACKEND` と `MEMORY_BACKEND` はこの検証用のエージェントに用意した環境変数です。`managed` と `memory_bank` を指定してデプロイしました。起動ログで、`VertexAiSessionService` と `VertexAiMemoryBankService` が使われていることを確認しています。
@@ -682,6 +791,19 @@ INFO sample_agent.server: ADK app is ready                          # 再デプ�
 
 ## 手順
 Memory Bank の埋め込みモデル、指定しないと `text-embedding-005` になります（SDK の説明は "If not set, the Memory Bank will use the default embedding model `text-embedding-005`." で、未指定なら既定のモデルを使うという意味です）。日本語の距離が区別されない原因は、このモデルではないかと推測し、`text-multilingual-embedding-002` と比べました。
+
+```mermaid
+flowchart LR
+  subgraph local["手元（ローカル）"]
+    c["検証スクリプト"]
+  end
+  subgraph gcp["Google Cloud"]
+    a[("Memory Bank<br>text-embedding-005（既定）")]
+    b[("Memory Bank<br>text-multilingual-embedding-002")]
+  end
+  c -->|同じ4文を登録して検索| a
+  c -->|同じ4文を登録して検索| b
+```
 
 1. Terraform でコードを持たない Agent Engine を2つ作ります。一方は既定のモデル、もう一方は `text-multilingual-embedding-002` を指定します。
 2. 同じ日本語の4文を、`memories.create` で直接登録します。記憶の生成結果が条件ごとに変わらないようにするためです。
