@@ -224,7 +224,7 @@ flowchart LR
 :::
 
 ## 構成と注入方法を選んだ理由
-専門エージェントを呼ぶ方式はorchestrator と同じプロセスで呼ぶ方式と、別のプロセスにして A2A で呼ぶ方式（リモート方式）の2つがあります（違いは2本目の記事で扱っています）。本記事の障害の検証はリモート方式です。専門エージェントだけを止める、通信を遅らせる、呼び出しを拒否するという障害は、プロセスと通信が分かれていないと起こせないためです。同じプロセスの方式はモデル呼び出しを1か所で数える確認（検証2の n の数え方、検証3のモデルへの入力の確認）にだけ使いました。
+専門エージェントを呼ぶ方式は orchestrator と同じプロセスで呼ぶ方式と、別のプロセスにして A2A で呼ぶ方式（リモート方式）の2つがあります（違いは2本目の記事で扱っています）。本記事の障害の検証はリモート方式です。専門エージェントだけを止める、通信を遅らせる、呼び出しを拒否するという障害は、プロセスと通信が分かれていないと起こせないためです。同じプロセスの方式はモデル呼び出しを1か所で数える確認（検証2の n の数え方、検証3のモデルへの入力の確認）にだけ使いました。
 
 障害の起こし方は3つを使い分けました。
 
@@ -1055,9 +1055,9 @@ restore applied 21:40:29 JST
 | --- | --- | --- |
 | `Runner` は実行のたびにセッションサービスからセッションを読み、イベントを書き足す。そのため、使っているセッションの保存先が止まると質問を処理できない | ADK（[`runners.py`](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/runners.py)） | コードと検証1 |
 | `AgentTool` で呼んだ専門エージェントが内容を返さずにエラーで終わると、エラーの文がツールの結果になる。呼び出し元には例外ではなく、成功の形の結果が返る | ADK（[`agent_tool.py`](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/tools/agent_tool.py)） | コードと検証1、2、4 |
-| LLM 呼び出しの上限の既定は1回の実行あたり500回。環境変数 `ADK_MAX_LLM_CALLS` か `RunConfig` の `max_llm_calls` で変えられる | ADK（[`run_config.py`](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/agents/run_config.py)） | コードと検証3 |
+| LLM 呼び出しの上限の既定は 1回の実行あたり500回。環境変数 `ADK_MAX_LLM_CALLS` か `RunConfig` の `max_llm_calls` で変えられる | ADK（[`run_config.py`](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/agents/run_config.py)） | コードと検証3 |
 | A2A サーバー側の実行には呼び出し元の `max_llm_calls` は引き継がれない。専門エージェント側の上限は専門エージェント側で設定する | ADK（[`request_converter.py`](https://github.com/google/adk-python/blob/v2.15.1/src/google/adk/a2a/converters/request_converter.py)） | コードだけ。上限を変えた実行はしていない |
-| 同じイベントループで同期処理が続く間は`asyncio` の時間の上限が来ても中断が進まない | Python の `asyncio`。今回止めていた同期処理は ADK の A2A 応答の変換など | 検証3の測定 |
+| 同じイベントループで同期処理が続く間は `asyncio` の時間の上限が来ても中断が進まない | Python の `asyncio`。今回止めていた同期処理は ADK の A2A 応答の変換など | 検証3の測定 |
 | IAM の変更は結果整合で、反映は通常2分、7分以上かかることもある | Google Cloud（[公式](https://docs.cloud.google.com/iam/docs/access-change-propagation)） | 公式資料と検証6 |
 
 ## 今回の構成に依存すること

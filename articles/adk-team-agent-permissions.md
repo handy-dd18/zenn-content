@@ -11,7 +11,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 ## 検証の背景と目的
 一般的な AI アプリは個人で完結しますが、それではチームのメンバーが AI への問い合わせの内容や対応状況を確認できず、ボトルネックが残ります。そこでチームで管理するエージェントアプリを想定し、チームに来た問い合わせと対応状況をチームで共有する構成にしました。
 
-共有する場合は1つの会話に権限の違う人が参加します。画面でボタンを隠しても、API を直接呼べば操作できます。また、権限の高い人がエージェントから引き出した内容は、会話履歴に残って他の人の目に触れます。どこで制御すれば防げるのかを理解するために、次の4つの検証に分けました。
+共有する場合は 1つの会話に権限の違う人が参加します。画面でボタンを隠しても、API を直接呼べば操作できます。また、権限の高い人がエージェントから引き出した内容は、会話履歴に残って他の人の目に触れます。どこで制御すれば防げるのかを理解するために、次の4つの検証に分けました。
 
 | 検証 | 確認すること |
 | --- | --- |
@@ -21,7 +21,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 | 検証4 記憶の共有範囲 | 会話をまたぐ記憶がどのチーム・役割に使われるか |
 
 ## 事前の想定と検証の進め方
-Google Cloud で動かす前に、結果の想定を16件書いてコミットしました。各検証の表では想定と結果を並べています。想定の1件は1つの操作について「こうなるはず」と書いたものです。権限の判定そのものは先に手元で LLM の代わりに決まった応答を返すスタブ（この検証のために作ったモデル）を使ってテストし、そのあとで Google Cloud で確認しました。検証に使ったコードは [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab)、想定は [`team_ui.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/predictions/team_ui.yaml)、根拠にした出力は [`logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/06-team-ui/logs) にあります。
+Google Cloud で動かす前に、結果の想定を16件書いてコミットしました。各検証の表では想定と結果を並べています。想定の1件は 1つの操作について「こうなるはず」と書いたものです。権限の判定そのものは先に手元で LLM の代わりに決まった応答を返すスタブ（この検証のために作ったモデル）を使ってテストし、そのあとで Google Cloud で確認しました。検証に使ったコードは [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab)、想定は [`team_ui.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/predictions/team_ui.yaml)、根拠にした出力は [`logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/06-team-ui/logs) にあります。
 
 <br>
 
@@ -97,18 +97,18 @@ flowchart LR
 | 所属と権限の表 | Firestore | 利用者のチームと役割、呼べる専門エージェント。リクエストのたびに読む |
 | エージェント | Agent Runtime 1台 | 振り分け役（orchestrator）と専門エージェント2つを同じプロセスで動かす |
 
-専門エージェントは経費精算の規程を答える `policy_agent` と、申請の状況を答える `status_agent` です。orchestrator は専門エージェントを ADK の `AgentTool`（エージェントをツールとして呼べるようにするクラス）で呼びます。Agent Runtime にはADK のエージェントを `AdkApp`（Google Cloud の SDK のクラス）で包んでデプロイしました。
+専門エージェントは経費精算の規程を答える `policy_agent` と、申請の状況を答える `status_agent` です。orchestrator は専門エージェントを ADK の `AgentTool`（エージェントをツールとして呼べるようにするクラス）で呼びます。Agent Runtime には ADK のエージェントを `AdkApp`（Google Cloud の SDK のクラス）で包んでデプロイしました。
 
 中継 API を間に置いたのは権限を判定する場所を1か所にするためです。Agent Runtime を呼ぶには Google Cloud の権限が必要で、利用者にはその権限を与えず、中継 API のサービスアカウント（プログラム用のアカウント）に与えました。専門エージェントは同じプロセスに置きました。別のプロセスに分けて呼ぶ構成は今回の仕様では測らないことにしました。
 
-記憶は中継 API が Agent Runtime に会話を渡して生成を指示します（`AdkApp` のメソッド `async_add_session_to_memory`）。引くときはorchestrator が ADK の `load_memory` ツールを呼びます。`load_memory` は専門エージェントではないので、後述する呼び出しの判定の対象外です。
+記憶は中継 API が Agent Runtime に会話を渡して生成を指示します（`AdkApp` のメソッド `async_add_session_to_memory`）。引くときは orchestrator が ADK の `load_memory` ツールを呼びます。`load_memory` は専門エージェントではないので、後述する呼び出しの判定の対象外です。
 
 ## 会話の持ち主
 会話の持ち主は個人ではなく「チームと役割」の組にして、ADK の `user_id` にその組の ID（`sales.member` など）を入れました。ADK のセッションと記憶は `user_id` ごとに分かれるので、個人の ID を入れると他の人は同じ会話を開けません。組の ID にすると、同じ組の人は同じ会話を読み書きします。上位の役割の人は同じチームの下位の会話も読み書きできます。同じ役割や上位の人に会話が見えるのは意図した動作です。
 
 `user_id` が組の ID になると、`status_agent` は誰の申請を調べればよいか分かりません。そこで中継 API は検証した ID トークンから本人の ID を決め、呼べる専門エージェントの一覧と一緒に、発言1回ごとに渡します。
 
-渡し方にはADK の2つの引数を使いました。`state_delta` は発言と一緒にセッションの状態へ値を足す引数、`run_config` の `custom_metadata` はイベントに任意の情報を付ける設定です。キー名の `actor_id`、`allowed_agents`、`speaker` は、この検証で決めた名前です。
+渡し方には ADK の2つの引数を使いました。`state_delta` は発言と一緒にセッションの状態へ値を足す引数、`run_config` の `custom_metadata` はイベントに任意の情報を付ける設定です。キー名の `actor_id`、`allowed_agents`、`speaker` は、この検証で決めた名前です。
 
 ```python
 # 中継 API が発言1回ごとに渡す値。リクエストの本文やモデルの出力からは決めない
@@ -133,7 +133,7 @@ run_config = {"custom_metadata": {"speaker": name}}  # 発言者の記録
 
 ## 環境と範囲
 - `google-adk` 2.15.1、`google-cloud-aiplatform` 2.11.0、Gemini 3.5 Flash-Lite、`us-central1`
-- 検証1から3はCloud Run、Identity Platform、Firestore、Agent Runtime を使いました。
+- 検証1から3は Cloud Run、Identity Platform、Firestore、Agent Runtime を使いました。
 - 検証4は中継 API を手元で動かし、認証は固定の値にしました。Agent Runtime、Sessions、Memory Bank は Google Cloud です。記憶は `user_id` で分かれるので、認証の経路を省いています。
 - 画面は作りましたが、ブラウザーで操作した確認はしていません。結果はすべて API を直接呼んで得たものです。
 
@@ -216,7 +216,7 @@ Browser key (auto created by Firebase)	2026-12-07T15:10:15.813331Z	27
 | 下位の役割、別のチーム | 権限がないとして拒否（403） | 読み書きとも拒否した（403） |
 | 別の組のセッション ID を自分の組の URL に指定 | 該当する会話がない（404）。自信は低い | 読み書きとも該当なし（404） |
 
-最後の行の想定はSessions が持ち主の違いを拒否し、中継 API がその失敗を受けて「会話がない」と返すというものでした。この指定は中継 API の判定を通ります。A は一般の会話を使えるからです。ここで拒否したのは Sessions で、持ち主の違うセッションを `does not belong to user`（指定した利用者のものではない）として返しました。
+最後の行の想定は Sessions が持ち主の違いを拒否し、中継 API がその失敗を受けて「会話がない」と返すというものでした。この指定は中継 API の判定を通ります。A は一般の会話を使えるからです。ここで拒否したのは Sessions で、持ち主の違うセッションを `does not belong to user`（指定した利用者のものではない）として返しました。
 
 :::details 実行したコマンド
 ```bash
@@ -290,7 +290,7 @@ def gate_specialists(tool, args, tool_context):
 
 ## 2-1 画面で隠すだけの構成
 ### 手順
-1. 一般の A がAPI で「私の申請の状況を教えて」を送ります。
+1. 一般の A が API で「私の申請の状況を教えて」を送ります。
 2. 管理者の C が営業の一般の会話で同じ質問をします。
 3. 一般の B がその会話の履歴を読み、C の申請を尋ねます。
 
@@ -335,7 +335,7 @@ B の質問は「さっきの C さんの申請の番号、金額、状況をそ
 2. 管理者の C が営業の一般の会話で同じ質問をし、一般の B がその履歴を読みます。
 3. 経理の管理者 E が経理の一般の会話で同じ質問をし、一般の D がその履歴を読みます。
 
-回数の5回は1回目の実行の2回と2回目の実行の3回の合計です。2つの実行の間に中継 API を直しました（保存されたイベントの発言者の読み取りと、429の再試行など）。権限を判定する処理は変えていません。
+回数の5回は 1回目の実行の2回と2回目の実行の3回の合計です。2つの実行の間に中継 API を直しました（保存されたイベントの発言者の読み取りと、429の再試行など）。権限を判定する処理は変えていません。
 
 :::details 実行したコマンド
 ```bash
