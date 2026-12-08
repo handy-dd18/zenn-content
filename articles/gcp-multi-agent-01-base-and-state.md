@@ -6,6 +6,8 @@ topics: ["googlecloud", "adk", "vertexai", "firestore", "ai"]
 published: true
 publication_name: "ariseanalytics"
 ---
+この記事は[アドベントカレンダー 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の4日目の記事です。
+
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でエージェントを作って学ぶ中でエージェントが会話の内容をどこに保存し、再起動したあとに何が残るのかを実際に検証して確認しました。
 
