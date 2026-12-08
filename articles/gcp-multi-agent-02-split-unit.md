@@ -177,6 +177,32 @@ flowchart LR
 - Cloud Storage バケット（デプロイ用の置き場）: 検証の後に削除しました。
 :::
 
+## 設定の一覧
+この記事に出てくる環境変数と引数の一覧です。「定義元」が「検証コード」のものは検証用リポジトリが独自に定義した設定で、ADK や A2A の標準の設定ではありません。自分のアプリで同じ名前を設定しても何も起きません。
+
+| 名前 | 定義元 | 何を切り替えるか | いつ使うか |
+| --- | --- | --- | --- |
+| `MODEL_BACKEND` | 検証コード | モデルをスタブ（`stub`、既定）にするか Gemini（`gemini`）にするか | 1-3 だけ Gemini、ほかはスタブ |
+| `ORCHESTRATION_MODE` | 検証コード | 専門エージェントを同じプロセスで呼ぶ（`sub_agents`、既定）か A2A で呼ぶ（`remote`）か | 2つの呼び出し方式の切り替え |
+| `POLICY_AGENT_URL`、`STATUS_AGENT_URL` | 検証コード | orchestrator が呼ぶ専門エージェントの URL（既定は手元のポート） | リモート方式で別の場所のサーバーを呼ぶとき |
+| `A2A_AUTH` | 検証コード | `google` にすると、専門エージェントへのリクエストに ADC のアクセストークンを付ける | Agent Runtime の専門エージェントを呼ぶとき |
+| `TRUST_CALLER_USER_ID` | 検証コード | `true` にすると、呼び出し元が申告する `user_id` で実行する | 信頼できる呼び出し元しか届かないサーバーだけ（[2-1](#2-1-user_id-の伝わり方)） |
+| `TASK_STORE` | 検証コード | タスクストアをメモリ（`memory`、既定）、SQLite（`sqlite`）、DB（`sql`、接続先は `TASK_DB_URL`）から選ぶ | 検証3の比較 |
+| `MODEL_USAGE_FILE` | 検証コード | 実モデルのリクエストとトークン数を書き出すファイル | 費用を記録するとき（1-3） |
+| `MODEL_MAX_REQUESTS` | 検証コード | 実モデルへのリクエストの打ち切り回数。`MODEL_USAGE_FILE` と一緒に指定したときに働く | 費用の上限を掛けるとき（1-3） |
+| `EXPERIMENT_MAX_CALLS` | 検証コード | 1回の実験で質問する回数の上限（既定30） | 上限を超える回数の実験をするとき |
+| `STAGING_BUCKET`、`RUNTIME_SERVICE_ACCOUNT` | 検証コード（`deploy.cli`） | デプロイに使うバケットと、エージェントを動かすサービスアカウント | Agent Runtime へのデプロイ |
+| `RUNTIME_FAULT_JSON` | 検証コード（`deploy.cli`） | デプロイするエージェントに注入する障害（遅れなど） | 4-4 |
+| `RUNTIME_TRACE_CALLS` | 検証コード（`deploy.cli`） | デプロイするエージェントに呼び出しの時刻をログへ出させる | 5-2 |
+| `GOOGLE_CLOUD_PROJECT` | Google Cloud | 使うプロジェクト | Google Cloud を使う検証 |
+| `GOOGLE_GENAI_USE_VERTEXAI` | Google Gen AI SDK | `TRUE` で、Gemini を Google Cloud（Vertex AI）経由で呼ぶ | 1-3 |
+| `request_converter` | ADK（`A2aAgentExecutorConfig` の引数） | A2A のリクエストを ADK の実行の入力（`user_id` など）へ変換する関数 | `TRUST_CALLER_USER_ID=true` のときに差し替える |
+| `a2a_request_meta_provider` | ADK（`RemoteA2aAgent` の引数） | A2A のリクエストのメタデータに載せる値を返す関数 | 呼び出し側が `user_id` を載せる |
+| `task_store_builder` | Agent Runtime の SDK（`A2aAgent` の引数） | エージェントが使うタスクストアを作る関数 | デプロイするエージェントのタスクストアの指定 |
+| `event_stream` | a2a-sdk（`DefaultRequestHandler` の引数） | 実行中のタスクの更新を複数のプロセスで受け渡す仕組み。渡さないと1つのプロセスの中だけになる | この検証では渡していない（検証3） |
+
+検証コードの設定の定義は [`a2a_support.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/a2a_support.py)、[`config.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/config.py)、[`state.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/state.py)、[`runner.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/runner.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/deploy/cli.py) にあります。
+
 ## 結果の記録
 各検証の結果は JSON で保存し、本文にはその抜粋を表にして載せています。実行の手順は検証用リポジトリの `articles/02-split-unit/` と `shared/expense/` にあります。特に断りがなければ、コマンドは `shared/expense/` で実行しました。
 
@@ -215,7 +241,7 @@ flowchart LR
 :::details 実行したコマンド
 ファイル: [`split_compare.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/split_compare.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`split_compare.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/split_compare.yaml)
 
-`experiments` の実行には呼び出し回数の上限（既定30回）があります。検証1は57回呼ぶため、環境変数 `EXPERIMENT_MAX_CALLS` を上げて実行しました。スタブなので、費用は発生しません。1-2 も同じ実行です。
+`experiments` の実行には呼び出し回数の上限（既定30回）があります。検証1は57回呼ぶため、検証コード独自の環境変数 `EXPERIMENT_MAX_CALLS` を上げて実行しました。スタブなので、費用は発生しません。1-2 も同じ実行です。
 
 ```bash
 EXPERIMENT_MAX_CALLS=200 uv run python -m experiments.split_compare run
@@ -319,7 +345,7 @@ export GOOGLE_GENAI_USE_VERTEXAI=TRUE
 MODEL_USAGE_FILE=<使用量を書くファイル> MODEL_MAX_REQUESTS=300 EXPERIMENT_MAX_CALLS=33 \
   uv run python -m experiments.split_compare run --model gemini
 ```
-`MODEL_MAX_REQUESTS` はモデルへのリクエストの打ち切り回数です。
+`MODEL_MAX_REQUESTS`（検証コード独自）はモデルへのリクエストの打ち切り回数で、`MODEL_USAGE_FILE` に記録した回数で数えます。`GOOGLE_GENAI_USE_VERTEXAI` は Google Gen AI SDK の設定です。ほかの設定は[設定の一覧](#設定の一覧)にまとめました。
 :::
 
 ### 結果
@@ -408,11 +434,19 @@ a2a_timeout=20s delay=25s -> 50.1s answered=True
 利用者の `user_id` が A2A の呼び出しを越えて、別プロセスの専門エージェントに伝わるかを確認します。申請状況の専門エージェントは `user_id` ごとに見える申請を変えるため、伝わらないと、利用者本人の申請が見つかりません。
 
 ## 2-1 user_id の伝わり方
+### TRUST_CALLER_USER_ID という設定
+`TRUST_CALLER_USER_ID` は ADK や A2A の標準の設定ではなく、この検証コードが独自に定義した環境変数です。
+
+- 設定しないと、ADK の A2A サーバーは認証していない利用者名を使いません。リクエストは `A2A_USER_<context_id>` という会話ごとの仮の利用者として実行されます。
+- `true` にすると、`A2aAgentExecutorConfig` の `request_converter` を [`trusting_request_converter`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/a2a_support.py) に差し替えます。この関数はリクエストのメタデータに `user_id` があれば、その値で実行します。
+
+メタデータの `user_id` は呼び出し元の申告で、サーバーは本人かどうかを確かめません。設定してよいのは認証済みの orchestrator のように、信頼できる呼び出し元のリクエストしか届かないサーバーだけです。利用者や外部から直接届くサーバーで設定すると、他人の `user_id` を名乗れます。
+
 ### 手順
 1. orchestrator に利用者 `user-a` として「私の申請の状況を教えて」と尋ね、答えに `APP-0001` が含まれるかを確認します。
 2. 次の2つの設定で比べます。
    - 既定の設定
-   - メタデータに `user_id` を載せ、受け側が信頼する設定（環境変数 `TRUST_CALLER_USER_ID=true`）
+   - メタデータに `user_id` を載せ、受け側が信頼する設定（検証コード独自の環境変数 `TRUST_CALLER_USER_ID=true`）
 3. 別の利用者 `user-b` が `APP-0001` を尋ねたとき、`user-a` の申請が見えないことも確認します。
 
 :::details 実行したコマンド
@@ -506,7 +540,7 @@ get_task_on_b_after_finish: "TASK_STATE_COMPLETED"
 :::
 
 ### 分かったこと
-実行中のタスクの状態は別のプロセスから読めますが、再購読は更新を受け取れません。a2a-sdk 1.4.0 の `DefaultRequestHandler` は、`event_stream` を渡さないと単一プロセスの動作になり、実行中のタスクの更新の流れはそのプロセスのメモリにあります。DB 版のタスクストアが共有するのはタスクの状態の保存先だけです。この説明は実装を読んだ範囲のもので、公式ドキュメントでは確認していません。`event_stream` を渡した構成で複数インスタンスから再購読できるかも確かめていません。
+実行中のタスクの状態は別のプロセスから読めますが、再購読は更新を受け取れません。a2a-sdk 1.4.0 の `DefaultRequestHandler` は、引数 `event_stream`（実行中のタスクの更新を複数のプロセスで受け渡す仕組み）を渡さないと単一プロセスの動作になり、実行中のタスクの更新の流れはそのプロセスのメモリにあります。DB 版のタスクストアが共有するのはタスクの状態の保存先だけです。この説明は実装を読んだ範囲のもので、公式ドキュメントでは確認していません。`event_stream` を渡した構成で複数インスタンスから再購読できるかも確かめていません。
 
 ## 3-2 メモリ版と PostgreSQL 版のタスクストアの比較
 ### 手順
@@ -609,14 +643,14 @@ uv run python -m deploy.cli create --role status_agent
 uv run python -m deploy.cli create --role orchestrator
 uv run python -m deploy.cli list
 ```
-全員に `MODEL_BACKEND=stub`、`TASK_STORE=memory`、`TRUST_CALLER_USER_ID=true` を設定します。orchestrator には `ORCHESTRATION_MODE=remote`、`A2A_AUTH=google`、`POLICY_AGENT_URL`、`STATUS_AGENT_URL` も設定します。
+次はどれも検証コード独自の環境変数です（意味は[設定の一覧](#設定の一覧)）。全員に `MODEL_BACKEND=stub`、`TASK_STORE=memory`、`TRUST_CALLER_USER_ID=true` を設定します。orchestrator には `ORCHESTRATION_MODE=remote`、`A2A_AUTH=google`、`POLICY_AGENT_URL`、`STATUS_AGENT_URL` も設定します。
 :::
 
 ### 結果
 - 3つともデプロイできました。`policy_agent` のデプロイの所要時間は3分27秒でした。
 - エージェントカード（認証付き）は `GET <リソースの URL>/a2a/v1/card` で取得でき、バインディングは HTTP+JSON でした。
 - 送信は `POST <リソースの URL>/a2a/message:send` で通りました。ドキュメントにある `.../a2a/v1/message:send` は「そのパスは見つからない」というエラー（HTTP 404）になりました。ADK の `RemoteA2aAgent` は、カードの URL に `/message:send` を付けて呼ぶので、そのまま動きました。
-- タスクストアはメモリ版だけで動かしました。`A2aAgent` は `task_store_builder` を受け取りますが（コンストラクタの引数で確認）、クラウドで DB 版は動かしていません。
+- タスクストアはメモリ版だけで動かしました。`A2aAgent` はタスクストアを作る関数を引数 `task_store_builder` で受け取りますが（コンストラクタの引数で確認）、クラウドで DB 版は動かしていません。
 
 :::details 実際の出力（デプロイ、カードの取得、送信のパス）
 `#` の行は説明として足しました。ステータスの `404` は「そのパスは見つからない」（HTTP 404）です。全体は [`4-1_deploy.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-1_deploy.txt)、[`4-1_agent_card.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-1_agent_card.txt)、[`4-1_send_paths.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-1_send_paths.txt) にあります。
@@ -676,7 +710,9 @@ status_agent 1.04 TASK_STATE_COMPLETED ['[stub] {"application": {"amount": 18420
 :::
 
 ### 分かったこと
-専門エージェントの前に orchestrator を通すときは、`user_id` の信頼設定が全員に要ります。
+専門エージェントの前に orchestrator を通すときは、`user_id` の信頼設定が全員に要ります。orchestrator も利用者の側から見れば A2A サーバーです。設定がないと仮の利用者で実行し、その値を専門エージェントへのメタデータに載せるためです。
+
+この検証では入口の orchestrator も呼び出し元の申告を信じています。orchestrator を呼べる人は誰の `user_id` でも名乗れるので、実運用では利用者に直接呼ばせず、利用者を認証した側が `user_id` を決める必要があります。その構成はこの記事では確かめていません。
 
 ## 4-3 A2A のリクエストの上限
 ### 手順
@@ -760,7 +796,7 @@ flowchart LR
 :::details 実行したコマンド
 ファイル: [`runtime_timeout.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/runtime_timeout.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/deploy/cli.py)、[`runtime_timeout.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/runtime_timeout.yaml)
 
-`terraform apply` までは 4-1 と同じです。`RUNTIME_FAULT_JSON` は検証用の遅延をランタイムに渡す環境変数です。
+`terraform apply` までは 4-1 と同じです。`RUNTIME_FAULT_JSON` は検証用の遅延をランタイムに渡す、検証コード独自の環境変数です。
 
 ```bash
 export RUNTIME_FAULT_JSON='{"faults":[{"point":"model","kind":"delay","seconds":25}]}'
