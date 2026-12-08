@@ -1011,18 +1011,21 @@ agentregistry: not enabled
 <br>
 
 # 運用上の考慮点
-測定か権限の定義で確認した項目と、2本目の結果にもとづく項目をチェックリストにします。
+測定、権限の定義、公式資料、ライブラリの実装、2本目の結果を根拠にしたチェックリストです。別の実装でも当てはまる仕様と、今回の構成で変わることに分けました。仕様の項目も、確認した版と範囲での内容です。
 
-- [ ] 専門エージェントの SA に、`roles/aiplatform.user` のように、モデルの呼び出しとエージェントの呼び出しをまとめたロールを付けていない。付けると、他のエージェントを呼べてしまう（権限の定義で確認。専門エージェントから呼んではいない）。
-- [ ] ロールを変えたあとは、呼び出しの結果が切り替わるまで繰り返し確認する。[公式の目安](https://docs.cloud.google.com/iam/docs/access-change-propagation)は通常2分、7分以上のこともある。直後に成功しても、変更が反映される前のことがある。
-- [ ] 権限不足の応答（403）が出たときは、エラー本文の足りない権限名を見る。権限がない場合と対象が存在しない場合は、文面からは区別できない。
-- [ ] orchestrator が専門エージェントの失敗を返事の本文に書く構成では、利用者に返る HTTP ステータスだけで障害を検知できない。専門エージェントへの呼び出しの失敗を、別に監視する。
-- [ ] 複数のエージェントを1本のトレースで追うには、トレースの文脈を渡す計装（httpx の計装のパッケージなど）を足し、自分の構成で、1本につながることを確認する。環境変数でテレメトリを有効にしただけでは、エージェントごとに別のトレースだった。
-- [ ] トレースを止めたいときは `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=false` を明示する。`sample_agent` を `agentplatform` SDK でデプロイした場合は、指定しなくても有効だった。
-- [ ] ランタイムの SA にトレースの書き込み権限があることを、トレースが届くかで確認する。権限がなくても応答は成功する。
-- [ ] Sessions と Memory Bank を使う SA には `sessionEvents.append` と `sessionEvents.list` も付ける。`sessions.*` だけではイベントを読み書きできない。
-- [ ] Cloud Trace API でトレースを一覧するときは、`nextPageToken` がなくなるまで全ページを読む。空のページが返ることがある。
-- [ ] 専門エージェントがメタデータの `user_id` を信じる構成は、呼び出し元が認証済みの orchestrator だけであることが前提になる（2本目の結果）。この前提は呼び出し元の認証とエージェント単位の権限で成り立たせる（本記事では、ほかの ID からの呼び出しが拒否されることは測っていない）。
+## 製品やライブラリの仕様
+- [ ] `roles/aiplatform.user` は、モデルの呼び出しとエージェントの呼び出しの権限をまとめて持つ（由来: Google Cloud の IAM。2026年12月6日に `gcloud iam roles describe` で確認）。専門エージェントの SA にこのロールを付けない。付けた SA から実際に呼ぶことは試していない。
+- [ ] ロールの変更はすぐには反映されない（由来: Google Cloud の IAM）。[公式の目安](https://docs.cloud.google.com/iam/docs/access-change-propagation)は通常2分、7分以上のこともある。呼び出しの結果が切り替わるまで繰り返し確認する。
+- [ ] 権限不足の応答（403）の本文には、足りない権限名と「or it may not exist」が出る（由来: Google Cloud の API。Agent Runtime の呼び出しで観察）。権限がないのか対象がないのかは、この文面では区別できない。
+- [ ] `RemoteA2aAgent` は A2A の呼び出しの例外をエラーのイベントにし、`AgentTool` はほかに本文がなければそのエラー文をツールの結果として返す（由来: ADK。`google-adk` 2.15.1 の実装で確認）。この2つを組み合わせると、専門エージェントの呼び出しの失敗は例外として呼び出し元に届かないので、利用者への HTTP ステータスとは別に監視する。利用者に成功の応答と完了の状態が返ることは、今回の構成で測った結果。
+- [ ] トレースを止めるときは `GOOGLE_CLOUD_AGENT_ENGINE_ENABLE_TELEMETRY=false` を明示する。この変数でテレメトリを有効にすることは[公式資料](https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/tracing)にある（由来: Google Cloud）。指定しないと SDK が `unspecified` を付ける（由来: `agentplatform` SDK。`google-cloud-aiplatform` 2.9.0 の実装で確認）。その結果 `true` になったのは `sample_agent` での観察で、サーバー側の扱いは資料で確認していない。
+- [ ] Sessions のイベントの追加と一覧には、`sessions.*` とは別に `sessionEvents.append` と `sessionEvents.list` が要る（由来: Google Cloud の IAM。API を直接呼んだ8操作で確認）。ADK が内部で呼ぶ操作がこの範囲に収まるかは確認していない。
+- [ ] Cloud Trace API の一覧は `nextPageToken` がなくなるまで読む（由来: Google Cloud。[`traces.list`](https://docs.cloud.google.com/trace/docs/reference/v1/rest/v1/projects.traces/list) はページ単位で返し、指定した件数より少ないことがある）。空のページが返ることは今回の観察で、資料では確認していない。
+
+## 今回の構成に依存すること
+- [ ] 複数のエージェントを1本のトレースで追うには、トレースの文脈を渡す計装を確認する。依存するのは通信の方式と入れたパッケージ。今回は A2A の呼び出しが httpx で、Agent Runtime では `opentelemetry-instrumentation-httpx`（OpenTelemetry）を [requirements に足す](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/04-permissions-tracing/deploy_a2_telemetry.patch)とつながった。手元では[検証コード](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/tracing.py)で、呼び出し側と受け側の両方を計装した。
+- [ ] トレースが届くことを監視する。依存するのはランタイムの SA に付けたロール。今回の `sample_agent`（カスタムコンテナ）では `roles/cloudtrace.agent` を外すと、応答は成功したままトレースが出なくなった。ほかの構成で同じロールが要るかは確認していない。
+- [ ] 専門エージェントがメタデータの `user_id` を信じる構成は、呼び出し元が認証済みの orchestrator だけであることが前提になる。呼び出し元の `user_id` が既定では伝わらないことは2本目で確認した ADK と A2A の側の挙動で、申告された値を使うのは[検証コード](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/a2a_support.py)の設定 `TRUST_CALLER_USER_ID`。前提は認証と権限で成り立たせる（ほかの ID からの呼び出しが拒否されることは測っていない）。
 
 <br>
 
