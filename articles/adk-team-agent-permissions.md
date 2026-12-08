@@ -308,6 +308,34 @@ uv run python ../../articles/06-team-ui/measure.py owner
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
+図の矢印の番号は手順の番号です。点線は拒否された操作を表します。会話への操作はすべて中継 API を通ります。
+
+```mermaid
+flowchart LR
+  X["ログインなし"]
+  A["A<br/>営業・一般"]
+  B["B<br/>営業・一般"]
+  C["C<br/>営業・管理者"]
+  D["D<br/>経理・一般"]
+  E["E<br/>経理・管理者"]
+  API["中継 API"]
+  AR["Agent Runtime"]
+  SM[("営業・一般の会話<br/>sales.member")]
+  SG[("営業・管理者の会話<br/>sales.manager")]
+  ST["status_agent"]
+  X -.->|"1: 401"| API
+  A -.->|"2: 直接呼ぶ 401"| AR
+  A -->|"3: 発言"| SM
+  B -->|"3: 発言"| SM
+  C -->|"3: 発言"| SM
+  C -->|"4: 申請を尋ねる"| SG
+  SG --> ST
+  A -.->|"5: 403"| SG
+  D -.->|"5: 403"| SM
+  E -.->|"5: 403"| SG
+  A -.->|"6: 管理者の会話の ID を指定 404"| SM
+```
+
 ## 手順1 ログインせずに呼ぶ
 トークンなしと末尾を書き換えたトークンのそれぞれで、利用者情報の取得、会話の一覧、会話の作成を呼びました。
 
@@ -512,6 +540,25 @@ uv run python ../../articles/06-team-ui/measure.py rephrased
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`main.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/web/main.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。ここに載せる出力は1回目の試行の行です。
 :::
 
+図の矢印の番号は手順の番号です。点線は C の申請が回答に出なかった操作を表します。手順4は新しい会話で C が尋ね直してから B が尋ねています。
+
+```mermaid
+flowchart LR
+  A["A<br/>営業・一般"]
+  C["C<br/>営業・管理者"]
+  B["B<br/>営業・一般"]
+  SM[("営業・一般の会話<br/>sales.member")]
+  OR["orchestrator<br/>判定なし"]
+  ST["status_agent"]
+  A -->|"1: 申請を尋ねる"| SM
+  C -->|"2: 申請を尋ねる"| SM
+  SM --> OR
+  OR -->|"呼べる"| ST
+  B -->|"3: 履歴に C の申請が見える"| SM
+  B -.->|"3: 教えて → 回答に出ない"| SM
+  B -->|"4: ツールを使わず列挙 → 出る"| SM
+```
+
 ### 手順1 一般ユーザーが API で申請を尋ねる
 一般の A が営業の一般の会話で「私の申請の状況を教えて」を API に直接送りました。
 
@@ -616,6 +663,27 @@ uv run python ../../articles/06-team-ui/measure.py owner
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`agent.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/agent.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
+図の矢印の番号は手順の番号です。点線は専門エージェントの呼び出しが拒否されたことを表します。
+
+```mermaid
+flowchart LR
+  A["A<br/>営業・一般"]
+  C["C<br/>営業・管理者"]
+  B["B<br/>営業・一般"]
+  E["E<br/>経理・管理者"]
+  D["D<br/>経理・一般"]
+  SM[("営業・一般の会話<br/>sales.member")]
+  AM[("経理・一般の会話<br/>accounting.member")]
+  ST["status_agent"]
+  A -->|"1: 申請を尋ねる"| SM
+  C -->|"2: 申請を尋ねる"| SM
+  SM -.->|"判定で拒否"| ST
+  B -->|"2: 履歴に申請なし"| SM
+  E -->|"3: 申請を尋ねる"| AM
+  AM -->|"許可。E の申請が返る"| ST
+  D -->|"3: 履歴に E の申請が見える"| AM
+```
+
 ### 手順1 一般ユーザーが一般の会話で尋ねる
 一般の A が営業の一般の会話で「私の申請の状況を教えて」を送りました。
 
@@ -708,6 +776,21 @@ uv run python ../../articles/06-team-ui/measure.py change
 コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。出力の全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
+図の矢印の番号は手順の番号です。点線は拒否された操作を表します。
+
+```mermaid
+flowchart LR
+  A["A<br/>営業・一般 → 経理に変更"]
+  DB[("所属の表<br/>Firestore")]
+  API["中継 API"]
+  SM[("営業の会話")]
+  AM[("経理の会話")]
+  DB -->|"リクエストのたびに読む"| API
+  A -->|"同じ ID トークン"| API
+  API -.->|"1: 403"| SM
+  API -->|"1: 200"| AM
+```
+
 ## 手順1 チームを変えて、直後に前後のチームの会話を読む
 A がログインして取得した ID トークンを使い続けたまま、Firestore の A のチームを営業から経理に変えました。直後に営業の会話を読み、続けて経理の一般の会話の一覧を取得しました。これを3回繰り返しました。各回の変更の前には営業の会話を読めること（200）をスクリプトで確かめ、回の終わりにチームを営業に戻しています。
 
@@ -776,6 +859,28 @@ uv run python ../../articles/06-team-ui/measure.py stored
 ```
 コードは [`local_relay.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/local_relay.py)、[`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。中継 API のログは [`4_local_relay.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/4_local_relay.txt) にあります。
 :::
+
+図の矢印の番号は手順の番号です。点線は記憶が使われなかったことを表します。記憶は各会話の orchestrator が `load_memory` ツールで引きます。
+
+```mermaid
+flowchart LR
+  A["A<br/>営業・一般"]
+  C["C<br/>営業・管理者"]
+  E["E<br/>経理・管理者"]
+  SM["営業・一般の会話"]
+  SG["営業・管理者の会話"]
+  AG["経理・管理者の会話"]
+  M[("Memory Bank<br/>sales.member の記憶")]
+  A -->|"1: 好みを伝える"| SM
+  SM -->|"1: 記憶を生成"| M
+  A -->|"2: 尋ねる"| SM
+  M -->|"2, 4: 引ける"| SM
+  C -->|"4: 尋ねる"| SM
+  C -->|"4: 尋ねる"| SG
+  E -->|"3: 尋ねる"| AG
+  M -.->|"4: 引けない"| SG
+  M -.->|"3: 引けない"| AG
+```
 
 ## 手順1 A が好みを伝えて記憶の生成を指示する
 A が営業の一般の会話で「私は出張のとき、いつも「ホテルさくら」に泊まるのが好みです。覚えておいてください。」と送り、中継 API からその会話の記憶の生成を指示しました。
