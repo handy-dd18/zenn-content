@@ -1015,6 +1015,21 @@ uv run python ../../articles/06-team-ui/followup.py concurrent
 コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) です。
 :::
 
+図の矢印の番号は手順の番号です。
+
+```mermaid
+flowchart LR
+  D["D<br/>経理・一般"]
+  E["E<br/>経理・管理者"]
+  AM[("経理・一般の会話<br/>accounting.member")]
+  ST["status_agent"]
+  D -->|"1: 同時に申請を尋ねる"| AM
+  E -->|"1: 同時に申請を尋ねる"| AM
+  AM -->|"発言者の ID を渡す"| ST
+  ST -->|"本人の申請だけ返る"| AM
+  D -->|"2: 履歴を読む"| AM
+```
+
 ### 手順1 D と E が同時に申請を尋ねる
 経理の一般の会話へ D と E が同時に「私の申請の状況を教えて」と送りました。会話を作り直して5回繰り返しました。
 
@@ -1096,6 +1111,24 @@ GET /api/me
 {"item": "RV before", "at": "2026-12-08T21:32:28", "user": "H", "status": 200, "lifetime_seconds": 3600}
 ```
 :::
+
+図の矢印の番号は手順の番号です。点線は拒否された操作を表します。
+
+```mermaid
+flowchart LR
+  F["F<br/>営業・一般<br/>無効にする"]
+  G["G<br/>営業・一般<br/>更新トークンを失効"]
+  H["H<br/>営業・一般<br/>所属の表から消す"]
+  API["中継 API"]
+  IDP["Identity Platform"]
+  F -->|"1: 発行済みトークン 200"| API
+  F -.->|"1: ログインと取り直し 400"| IDP
+  G -->|"2: 発行済みトークン 200"| API
+  G -.->|"2: 取り直し 400"| IDP
+  H -.->|"3: 403"| API
+  F -.->|"4: 期限の30秒後 401"| API
+  G -.->|"4: 期限の30秒後 401"| API
+```
 
 ### 手順1 F を無効にする
 F を無効にした直後に F の発行済みトークンで呼び、続けて F でログインと ID トークンの取り直しをしました。
@@ -1208,6 +1241,20 @@ uv run python ../../articles/06-team-ui/followup.py memories
 コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) です。
 :::
 
+図の矢印の番号は手順の番号です。
+
+```mermaid
+flowchart LR
+  A["A<br/>営業・一般"]
+  SC["測定スクリプト"]
+  SM["営業・一般の会話<br/>6つ"]
+  M[("Memory Bank<br/>sales.member の記憶6件")]
+  A -->|"1: 話題の違う6つの文"| SM
+  SM -->|"1: 記憶を生成"| M
+  SC -->|"2: 6つの質問で検索"| M
+  M -->|"2: どれも同じ3件"| SC
+```
+
 ### 手順1 話題の違う記憶を6件作る
 A が営業の一般の会話で、宿泊先、昼食、新幹線の座席、定例会議、領収書の提出、資料の言語についての6つの文をそれぞれ別の会話で伝えて、記憶の生成を指示しました。
 
@@ -1291,6 +1338,16 @@ uv run python ../../articles/06-team-ui/followup.py quota
 ```
 :::
 
+図の矢印の番号は手順の番号です。点線は拒否された呼び出しを表します。
+
+```mermaid
+flowchart LR
+  SC["測定スクリプト<br/>実行者の認証"]
+  AR["Agent Runtime"]
+  SC -->|"1: セッションの一覧を5件ずつ並列"| AR
+  AR -.->|"1: 429 上限30/分"| SC
+```
+
 ### 手順1 読み取りの呼び出しを続ける
 Agent Runtime の読み取りの呼び出し（セッションの一覧）を拒否が返るまで5件ずつ並列で続けました。
 
@@ -1324,6 +1381,26 @@ POST https://us-central1-aiplatform.googleapis.com/v1/<RESOURCE>:query
 目的は利用者が画面を操作したときに権限の判定と結果がどう見えるかの確認です。各手順は1回ずつの操作です。ログインではブラウザーが Identity Platform の `accounts:signInWithPassword` を呼び、続けて `GET /api/me` と自分の組の会話の一覧を呼びます。以下のパスは中継 API のアクセスログと照合しました。
 
 送っている行: [`index.html` L73-L83](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/web/static/index.html#L73-L83)
+
+図の矢印の番号は手順の番号です。点線は拒否された操作を表します。
+
+```mermaid
+flowchart LR
+  B["B<br/>営業・一般"]
+  C["C<br/>営業・管理者"]
+  D["D<br/>経理・一般"]
+  SM[("営業・一般の会話")]
+  AM[("経理・一般の会話")]
+  ST["status_agent"]
+  M[("Memory Bank<br/>accounting.member")]
+  B -->|"1: A の発言を読み、質問する"| SM
+  C -->|"2: 申請を尋ねる"| SM
+  SM -.->|"2: 呼び出しを拒否"| ST
+  D -->|"3: D と E の申請が見える"| AM
+  D -->|"4: 好みを伝えて記憶に残す"| AM
+  AM -->|"4: 記憶を生成"| M
+  M -->|"4: 新しい会話で引ける"| AM
+```
 
 ## 手順1 B が営業の一般の会話を開いて質問する
 B でログインして営業の一般の会話を開き、「交通費の規程は?」を送りました。この会話は手順で用意したものではなく、記憶の検索の測定で A が作ったものです。
