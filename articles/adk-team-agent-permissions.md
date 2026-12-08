@@ -95,6 +95,81 @@ run_config = {"custom_metadata": {"speaker": name}}  # 発言者の記録
 
 `temp:` は ADK の決まりで、この値はセッションに保存されません。そのため、同じ会話を何人かが使っても前の人の値は残りません。コードは [`team/agent.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/agent.py) と [`web/app.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/web/app.py) です。
 
+## 権限制御の実装
+権限は発言1回ごとに次の3段階で判定します。1と2は中継 API、3はエージェントの中です。
+
+| 段階 | 判定すること | 通らないとき |
+| --- | --- | --- |
+| 1 | 誰が呼んでいるか | 認証できない（401）、登録がない（403） |
+| 2 | その会話を使ってよいか | 権限がない（403） |
+| 3 | その専門エージェントを呼んでよいか | ツールを実行せず、エラーを結果として返す |
+
+### 1. 誰が呼んでいるか
+中継 API は ID トークンを検証して利用者の ID を取り出し、所属の表（Firestore）からチームと役割を読みます（[`web/app.py` L48-L58](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/web/app.py#L48-L58)）。チームと役割はトークンやリクエストの本文からは受け取りません。
+
+```python
+uid = verify(token)                                  # ID トークンの検証
+if (found := directory.principal(uid)) is None:      # 所属の表から読む
+    raise HTTPException(403, "not registered")
+return found                                         # 本人の ID、名前、チーム、役割
+```
+
+### 2. その会話を使ってよいか
+会話の持ち主（チームと役割）は URL の `/api/conversations/{team}/{role}` で指定します。同じチームで、持ち主と同じかそれより強い権限の役割の場合だけ通します（[`authz.py` L88-L92](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/expense/team/authz.py#L88-L92)）。
+
+```python
+RANK = {"member": 0, "manager": 1}   # member は一般ユーザー、manager は管理者
+
+def can_access(principal, owner):
+    if owner.team not in TEAMS or owner.role not in RANK or principal.role not in RANK:
+        return False
+    return principal.team == owner.team and RANK[principal.role] >= RANK[owner.role]
+```
+
+### 3. その専門エージェントを呼んでよいか
+呼べる専門エージェントは持ち主（チームと役割）ごとの表で決めます。表は Firestore に置き、内容はコードの [`PERMISSIONS`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/expense/team/authz.py#L18-L23) と同じです。
+
+| 持ち主 | `policy_agent`（規程） | `status_agent`（申請の状況） |
+| --- | --- | --- |
+| `sales.member`（営業の一般ユーザー） | 可 | 不可 |
+| `sales.manager`（営業の管理者） | 可 | 可 |
+| `accounting.member`（経理の一般ユーザー） | 可 | 可 |
+| `accounting.manager`（経理の管理者） | 可 | 可 |
+
+中継 API は発言のたびに、**会話の持ち主が呼べるもの**のうち**発言者本人も呼べるもの**だけを許可の一覧にします（[`authz.py` L111-L115](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/expense/team/authz.py#L111-L115)）。
+
+```python
+require_access(principal, owner)                     # 段階2の判定
+if gate == "ui_only":                                # 比較用（検証2-1）。すべて許可する
+    return list(SPECIALISTS)
+own = directory.agents(Owner(principal.team, principal.role).id)    # 発言者本人
+return [a for a in directory.agents(owner.id) if a in own]          # 持ち主との共通部分
+```
+
+この一覧をエージェントに渡し、orchestrator がツールを呼ぶ直前に照合します（[`agent.py` L24-L35](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/expense/team/agent.py#L24-L35)）。`before_tool_callback` は ADK の仕組みで、値を返すとツールは実行されず、その値がツールの結果になります。
+
+```python
+def gate_specialists(tool, args, tool_context):
+    if tool.name not in SPECIALISTS or tool.name in tool_context.state.get("temp:allowed_agents", []):
+        return None                                  # そのまま実行する
+    return {"error": f"この会話では {tool.name} を使えません。"}
+
+# エージェントを作るときに登録する
+orchestrator.build_agent(before_tool_callback=gate_specialists)
+```
+
+### 具体例
+| 発言者 | 会話の持ち主 | 持ち主が呼べる | 本人が呼べる | 許可の一覧 |
+| --- | --- | --- | --- | --- |
+| 営業の管理者 C | `sales.manager` | 規程、申請 | 規程、申請 | 規程、申請 |
+| 営業の管理者 C | `sales.member` | 規程 | 規程、申請 | 規程のみ |
+| 営業の一般ユーザー A | `sales.member` | 規程 | 規程 | 規程のみ |
+| 経理の管理者 E | `accounting.member` | 規程、申請 | 規程、申請 | 規程、申請 |
+
+2行目のように、管理者でも一般ユーザーの会話では申請の状況を呼べません。結果が一般ユーザーの読める履歴に残るためです。
+
+呼び出しを許可したあと、どの人のデータを返すかは別の仕組みです。`status_agent` のツールは中継 API が渡した本人の ID（`temp:actor_id`）の申請だけを返します（[`status_agent/agent.py` L23-L27](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6/shared/expense/expense/status_agent/agent.py#L23-L27)）。4行目の E の場合は E の申請が返り、その回答は一般ユーザー D も読めます。コードは抜粋で、コメントはこの記事で足しました。
+
 ## エージェントを呼び出す流れ
 各検証でエージェントに発言を送る操作は、Python のスクリプトがエージェントを直接呼ぶのではなく、中継 API に HTTP で送ります。エージェントを呼ぶのは中継 API です。記憶の検索と割り当ての確認の一部は、スクリプトから Agent Runtime を直接呼んでいます。
 
@@ -420,15 +495,7 @@ Agent Runtime はエージェント内の失敗を権限の拒否も含めて「
 
 今回の権限の表では会話を使える人の権限は持ち主の権限をすべて含みます。そのため共通部分は持ち主の権限と同じになり、発言者側の条件で結果が変わる場面は測っていません。
 
-判定は orchestrator がツールを呼ぶ直前に実行される [`before_tool_callback`](https://adk.dev/callbacks/) に置きました。`before_tool_callback` は ADK の仕組みで、値を返すとツールは実行されず、その値がツールの結果になります。ツールの構成を変える方法もありますが、呼び出し時の判定ならデプロイは1つで済み、拒否が会話の記録に残るので、こちらを選びました。許可の一覧が渡されていないときは専門エージェントをすべて拒否します。
-
-```python
-# tool は呼ばれようとしているツール、tool_context.state はセッションの状態
-def gate_specialists(tool, args, tool_context):
-    if tool.name not in SPECIALISTS or tool.name in tool_context.state.get("temp:allowed_agents", []):
-        return None  # そのまま実行する
-    return {"error": f"この会話では {tool.name} を使えません。"}
-```
+判定は orchestrator がツールを呼ぶ直前に実行される `before_tool_callback` に置きました。コードは[権限制御の実装](#権限制御の実装)のとおりです。ツールの構成を変える方法もありますが、呼び出し時の判定ならデプロイは1つで済み、拒否が会話の記録に残るので、こちらを選びました。許可の一覧が渡されていないときは専門エージェントをすべて拒否します。
 
 ## 2-1 ボタンを非表示にするだけの構成
 手順1から3を新しい会話で3回繰り返し、手順4を追加で3回実行しました。
