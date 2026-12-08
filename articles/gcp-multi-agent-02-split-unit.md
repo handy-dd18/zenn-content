@@ -68,7 +68,7 @@ orchestrator、スタブ、縮退、タスクストアなどの用語は、[前�
 | 別のプロセスからの再購読（SQLite と PostgreSQL のタスクストア） | 最初の状態だけが届き、完了は届かない |
 | メモリ版のタスクストアで、再起動後や別のプロセスからタスクを読む | 見つからない（PostgreSQL 版では読める） |
 | Agent Runtime へのデプロイ | 3つともデプロイでき、A2A で呼べる |
-| A2A のリクエストが上限を超える | 429 が返り、一部は成功に見える応答になる |
+| A2A のリクエストが上限を超える | レート制限で拒否され（HTTP 429）、一部は成功に見える応答になる |
 | 3つとも停止した状態での UC-3（アイドル1000秒後） | 約63〜111秒（ウォームは約2秒） |
 
 UC-3 などの質問は[題材のユースケース](#題材のユースケース)で説明しています。
@@ -163,6 +163,8 @@ cd shared/expense
 uv sync
 ```
 
+依存関係は [`pyproject.toml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/pyproject.toml) にあります。各節の折りたたみに載せた出力の元は [`articles/02-split-unit/logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/README.md) にまとめました。出力の中の `<PROJECT>` と `<ID>` はプロジェクト ID とリソース ID を置き換えたもので、`…` は省略した箇所です。
+
 <br>
 
 # 検証1 同じプロセスと別プロセスの比較
@@ -175,6 +177,8 @@ uv sync
 2. 質問ごとの応答時間の中央値を記録します。
 
 :::details 実行したコマンド
+ファイル: [`split_compare.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/split_compare.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`split_compare.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/split_compare.yaml)
+
 `experiments` の実行には呼び出し回数の上限（既定30回）があります。検証1は57回呼ぶため、環境変数 `EXPERIMENT_MAX_CALLS` を上げて実行しました。スタブなので、費用は発生しません。1-2 も同じ実行です。
 
 ```bash
@@ -192,6 +196,15 @@ uv run python -m experiments.split_compare report
 | UC-3 | 0.011秒 | 0.074秒 |
 
 事前の想定は1-2の表の L-1 です。
+
+:::details 実際の出力（応答時間の中央値、秒）
+保存した JSON の `latency` を方式ごとに1行にまとめました。全体は [`1-1_1-2_split_compare.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-1_1-2_split_compare.json) にあります。
+
+```text
+sub_agents latency {"UC-1": 0.007556626995210536, "UC-2": 0.007744056994852144, "UC-3": 0.011074865004047751}
+remote latency {"UC-1": 0.04486212899792008, "UC-2": 0.044803653996495996, "UC-3": 0.07380904399906285}
+```
+:::
 
 ### 分かったこと
 リモート方式は数倍遅いものの、どちらも0.1秒未満で、人が遅いと感じる長さではありません。
@@ -227,6 +240,28 @@ uv run python -m experiments.split_compare report
 | S-2 | specialist_slow、UC-3、リモート方式 | degraded | degraded（3.1秒） | ○ |
 | D-1 | specialist_down、UC-1、リモート方式 | success | success | ○ |
 
+:::details 実際の出力（障害ごとの分類）
+保存した JSON の各件を、方式と障害名を行頭に付けて1行にまとめました。全体は [`1-1_1-2_split_compare.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-1_1-2_split_compare.json) にあります。
+
+```text
+sub_agents specialist_error {"use_case": "UC-1", "classification": "success", "seconds": 0.00790808299643686}
+sub_agents specialist_error {"use_case": "UC-2", "classification": "error", "seconds": 0.024467855000693817}
+sub_agents specialist_error {"use_case": "UC-3", "classification": "error", "seconds": 0.025140637000731658}
+sub_agents specialist_slow {"use_case": "UC-1", "classification": "success", "seconds": 0.008200657997804228}
+sub_agents specialist_slow {"use_case": "UC-2", "classification": "hang", "seconds": 10.00697223199677}
+sub_agents specialist_slow {"use_case": "UC-3", "classification": "hang", "seconds": 10.008367878996069}
+remote specialist_error {"use_case": "UC-1", "classification": "success", "seconds": 0.04423960499843815}
+remote specialist_error {"use_case": "UC-2", "classification": "error", "seconds": 0.05056025899830274}
+remote specialist_error {"use_case": "UC-3", "classification": "degraded", "seconds": 0.07500341599370586}
+remote specialist_slow {"use_case": "UC-1", "classification": "success", "seconds": 0.04420907200255897}
+remote specialist_slow {"use_case": "UC-2", "classification": "error", "seconds": 3.0432977200034657}
+remote specialist_slow {"use_case": "UC-3", "classification": "degraded", "seconds": 3.0757579669952975}
+remote specialist_down {"use_case": "UC-1", "classification": "success", "seconds": 0.05921801200020127}
+remote specialist_down {"use_case": "UC-2", "classification": "error", "seconds": 0.028965573997993488}
+remote specialist_down {"use_case": "UC-3", "classification": "degraded", "seconds": 0.066836368998338}
+```
+:::
+
 ### 分かったこと
 - 専門エージェントがエラーのとき、サブエージェント方式は UC-3 全体がエラーになり、リモート方式は規程の部分だけ答える縮退になりました。リモート方式では専門エージェントのエラーを呼び出し側で捕まえ、答えの一部として扱えます。
 - 6秒の遅延でサブエージェント方式が約6秒で成功するという想定は外れました。専門エージェントは「ツールを呼ぶ」と「結果を文にする」の2回、モデルを呼びます。遅延は両方に掛かるので、合計で約12秒になり、10秒の待ち時間の上限を超えました。
@@ -239,6 +274,8 @@ uv run python -m experiments.split_compare report
 3. 実モデルは規程番号を答えに書くとは限らないので、期待する内容は金額などの中身にしました。失敗を認める語には「できません」「タイムアウト」「失敗」などを足して分類します。応答時間は3回の中央値です。
 
 :::details 実行したコマンド
+ファイル: [`split_compare.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/split_compare.py)、[`config.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/config.py)、[`real_split_compare.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/real_split_compare.yaml)
+
 ```bash
 export GOOGLE_CLOUD_PROJECT=<プロジェクトID>
 export GOOGLE_GENAI_USE_VERTEXAI=TRUE
@@ -270,6 +307,25 @@ MODEL_USAGE_FILE=<使用量を書くファイル> MODEL_MAX_REQUESTS=300 EXPERIM
 
 > なお、申請の状況については現在システムエラーにより確認ができませんでした。時間をおいて再度お試しいただくか、担当部署へ直接ご確認ください。
 
+:::details 実際の出力（実モデル。応答時間と、UC-2、UC-3 の分類）
+保存した JSON の各件を1行にまとめ、長い答えは途中で省略し、UC-1 の分類の行は省きました。`503 UNAVAILABLE` は注入した「モデルが使えない」エラー（HTTP 503）です。全体は [`1-3_real_split_compare.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-3_real_split_compare.json) にあります。
+
+```text
+sub_agents latency {"UC-1": 4.46489499299787, "UC-2": 5.069606507000572, "UC-3": 4.99415093800053}
+remote latency {"UC-1": 4.162831114001165, "UC-2": 4.162476137003978, "UC-3": 4.867341381999722}
+sub_agents specialist_error {"use_case": "UC-2", "classification": "error", "seconds": 1.3733786379962112, "text": "error: ServerError: 503 UNAVAILABLE. {'error': {'code': 503, 'message'…"}
+sub_agents specialist_error {"use_case": "UC-3", "classification": "error", "seconds": 1.55315781399986, "text": "error: ServerError: 503 UNAVAILABLE. {'error': {'code': 503, 'message'…"}
+sub_agents specialist_slow {"use_case": "UC-2", "classification": "hang", "seconds": 45.03275707100693, "text": null}
+sub_agents specialist_slow {"use_case": "UC-3", "classification": "hang", "seconds": 45.00761784300266, "text": null}
+remote specialist_error {"use_case": "UC-2", "classification": "error", "seconds": 2.4438391469957423, "text": "申し訳ありません。申請状況の確認中にエラーが発生しました（エラーID: 919db78e1074）。しばらく経ってから再度お試しいただくか、…"}
+remote specialist_error {"use_case": "UC-3", "classification": "degraded", "seconds": 5.445119903997693, "text": "交通費の規程についてご案内します。\n\n* **公共交通機関の利用**: 実費を精算できます。申請には、経路と金額が分かる記録の添付が必要です…"}
+remote specialist_slow {"use_case": "UC-2", "classification": "hang", "seconds": 45.02763248499832, "text": null}
+remote specialist_slow {"use_case": "UC-3", "classification": "hang", "seconds": 45.006215475994395, "text": null}
+remote specialist_down {"use_case": "UC-2", "classification": "error", "seconds": 2.8547515709942672, "text": "申請状況の確認に失敗しました。時間をおいて再度お試しいただくか、別の窓口にお問い合わせください。"}
+remote specialist_down {"use_case": "UC-3", "classification": "degraded", "seconds": 4.476014688996656, "text": "交通費の規程についてご案内いたします。\n\n* **交通費の規程**\n  * **公共交通機関の利用**: 実費を精算できます。申請の際は、経…"}
+```
+:::
+
 ### 想定どおりに進まなかった点: A2A のタイムアウトで切れない
 リモート方式の遅延の2件は20秒のタイムアウトで切れるという想定が外れました。同じ条件で UC-2 のイベントと時刻を記録すると、専門エージェントの呼び出しは約53秒後に正しい答えを返していました。
 
@@ -289,6 +345,17 @@ a2a-sdk のストリーミングの応答は `sse-starlette` の `EventSourceRes
 | 20秒 | 50.1秒で正しい答え |
 
 15秒を境に結果が分かれました。
+
+:::details 実際の出力（A2A のタイムアウトを変えた確認）
+1行目から順にタイムアウト10、14、16、20秒です。上の表の元です。全体は [`1-3_stub_a2a_timeout_vs_ping.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-3_stub_a2a_timeout_vs_ping.txt)、[`1-3_real_slow_remote_events.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/1-3_real_slow_remote_events.txt) にあります。
+
+```text
+a2a_timeout=10s delay=25s -> 10.2s answered=False [stub] {"result": "A2A request failed: Client Request timed out"}
+a2a_timeout=14s delay=25s -> 14.1s answered=False [stub] {"result": "A2A request failed: Client Request timed out"}
+a2a_timeout=16s delay=25s -> 50.1s answered=True 
+a2a_timeout=20s delay=25s -> 50.1s answered=True 
+```
+:::
 
 ### 分かったこと
 - 実モデルでも、エラーと停止のときの分類はスタブと同じでした。応答時間は4〜5秒で、リモート方式がサブエージェント方式より長いとは言えませんでした（3回の中央値では、3問ともリモート方式が短い値でした）。
@@ -310,6 +377,8 @@ a2a-sdk のストリーミングの応答は `sse-starlette` の `EventSourceRes
 3. 別の利用者 `user-b` が `APP-0001` を尋ねたとき、`user-a` の申請が見えないことも確認します。
 
 :::details 実行したコマンド
+ファイル: [`test_a2a_processes.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/tests/test_a2a_processes.py)、[`a2a_support.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/a2a_support.py)
+
 ```bash
 uv run pytest tests/test_a2a_processes.py -q
 ```
@@ -320,6 +389,14 @@ uv run pytest tests/test_a2a_processes.py -q
 - 既定では専門エージェントの `user_id` は、認証されていない呼び出し元を表す `A2A_USER_<context_id>` になりました。答えは申請が0件（`"applications": []`）で、`APP-0001` を含みませんでした。
 - `TRUST_CALLER_USER_ID=true` にすると、UC-3 の答えに `APP-0001` が含まれ、申請が返りました。
 - `user-b` が `APP-0001` を尋ねたときは、`承認待ち` を含まず、他の利用者の申請は見えませんでした。
+
+:::details 実際の出力（テストの結果）
+テストの出力の末尾です。個々の答えの本文は出力に残っていません。全体は [`2-1_pytest.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/2-1_pytest.txt) にあります。
+
+```text
+6 passed, 6 warnings in 6.01s
+```
+:::
 
 ### 分かったこと
 - A2A のサーバーは既定では呼び出し元が申告する `user_id` を無視します。専門エージェントに利用者を伝えるには、メタデータに載せる側と信頼する側の両方の設定が要ります。
@@ -340,6 +417,8 @@ DB 版のタスクストアを共有した2つのサーバープロセスで、�
 5. A の完了後に B から `GetTask` を送ります。
 
 :::details 実行したコマンド
+ファイル: [`resubscribe.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/resubscribe.py)、[`resubscribe.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/resubscribe.yaml)
+
 ```bash
 uv run python -m experiments.resubscribe run
 uv run python -m experiments.resubscribe report
@@ -358,6 +437,17 @@ uv run python -m experiments.resubscribe report
 | Q-4 | B への再購読で A の完了を受け取る | 受け取れない | 届かず、エラーにもならず開いたまま（約60秒観察して、サーバーを止めて終えた） |
 | Q-5 | A の完了後に B から `GetTask` で取得する | `completed` | `completed` |
 
+:::details 実際の出力（受け取ったイベント。数値は経過秒）
+保存した JSON の `observed` を項目ごとに1行にまとめました。B の `stream_closed` は観察を終えてサーバーを止めた時点です。全体は [`3-1_resubscribe.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-1_resubscribe.json) にあります。
+
+```text
+get_task_on_b_while_running: "TASK_STATE_WORKING"
+subscribe_on_a_control: [[0.03, "http:200"], [0.03, "task:TASK_STATE_WORKING"], [3.91, "status:TASK_STATE_WORKING"], [3.92, "status:TASK_STATE_WORKING"], [7.91, "status:TASK_STATE_WORKING"], [7.92, "artifact"], [7.93, "status:TASK_STATE_COMPLETED"], [7.93, "stream_closed"]]
+subscribe_on_b: [[0.03, "http:200"], [0.03, "task:TASK_STATE_WORKING"], [60.67, "stream_closed"]]
+get_task_on_b_after_finish: "TASK_STATE_COMPLETED"
+```
+:::
+
 ### 分かったこと
 実行中のタスクの状態は別のプロセスから読めますが、再購読は更新を受け取れません。a2a-sdk 1.4.0 の `DefaultRequestHandler` は、`event_stream` を渡さないと単一プロセスの動作になり、実行中のタスクの更新の流れはそのプロセスのメモリにあります。DB 版のタスクストアが共有するのはタスクの状態の保存先だけです。この説明は実装を読んだ範囲のもので、公式ドキュメントでは確認していません。`event_stream` を渡した構成で複数インスタンスから再購読できるかも確かめていません。
 
@@ -372,6 +462,8 @@ uv run python -m experiments.resubscribe report
 1〜3をメモリ版と PostgreSQL 版で交互に3回繰り返しました（応答時間はそれぞれ90回）。そのあと PostgreSQL 版で、3-1 と同じ再購読の操作を1回行いました。
 
 :::details 実行したコマンド
+ファイル: [`taskstore_compare.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/taskstore_compare.py)、[`state.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/state.py)、[`taskstore_compare.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/taskstore_compare.yaml)
+
 ```bash
 docker run -d --name lab-a02-postgres -e POSTGRES_PASSWORD=local -p 127.0.0.1:55432:5432 postgres:16-alpine
 uv run --with asyncpg python -m experiments.taskstore_compare run
@@ -391,6 +483,22 @@ docker rm -f -v lab-a02-postgres
 | P-4 | PostgreSQL 版で、B から `GetTask` で取得する | 取得でき、`completed` | 取得でき、`completed` |
 | P-5 | `SendMessage` の応答時間の中央値の差 | 0.05秒未満 | 0.023秒（メモリ版0.008秒、PostgreSQL 版0.031秒） |
 | P-6 | PostgreSQL 版で、B への再購読で A の完了を受け取る | 受け取れない | 現在の状態（`working`）だけが届き、完了は届かない |
+
+:::details 実際の出力（応答時間、判定、B への再購読）
+端末の出力から中央値と判定の行を抜き出し、最後に保存した JSON の B への再購読を足しました。全体は [`3-2_taskstore_output.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-2_taskstore_output.txt)、[`3-2_taskstore.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/3-2_taskstore.json) にあります。
+
+```text
+memory median 0.008 per round [0.0078, 0.0084, 0.0077] max 0.0138
+sql median 0.0307 per round [0.031299999999999994, 0.0303, 0.030600000000000002] max 0.0425
+P-1 not_found -> not_found
+P-2 found_completed -> found_completed
+P-3 not_found -> not_found
+P-4 found_completed -> found_completed
+P-5 0.05 秒未満 -> 0.05 秒未満
+P-6 no_terminal_event -> no_terminal_event
+subscribe_on_b: [[0.04, "http:200"], [0.04, "task:TASK_STATE_WORKING"], [60.3, "stream_closed"]]
+```
+:::
 
 ### 分かったこと
 - PostgreSQL 版では、タスクを別のプロセスや再起動後のプロセスから読めました。メモリ版では、タスクを作ったプロセスが動いている間だけ読めます。
@@ -412,6 +520,8 @@ docker rm -f -v lab-a02-postgres
 3. エージェントカードを取得し、`/message:send` で UC-1〜3 を呼びます。
 
 :::details 実行したコマンド
+ファイル: [`main.tf`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/infra/main.tf)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/deploy/cli.py)、[`runtime_a2a.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/runtime_a2a.py)
+
 ```bash
 cd articles/02-split-unit/infra
 terraform init
@@ -434,8 +544,46 @@ uv run python -m deploy.cli list
 ### 結果
 - 3つともデプロイできました。所要時間は1つあたり2分43秒〜3分27秒でした。
 - エージェントカード（認証付き）は `GET <リソースの URL>/a2a/v1/card` で取得でき、バインディングは HTTP+JSON でした。
-- 送信は `POST <リソースの URL>/a2a/message:send` で通りました。ドキュメントにある `.../a2a/v1/message:send` は404でした。ADK の `RemoteA2aAgent` は、カードの URL に `/message:send` を付けて呼ぶので、そのまま動きました。
+- 送信は `POST <リソースの URL>/a2a/message:send` で通りました。ドキュメントにある `.../a2a/v1/message:send` は「そのパスは見つからない」というエラー（HTTP 404）になりました。ADK の `RemoteA2aAgent` は、カードの URL に `/message:send` を付けて呼ぶので、そのまま動きました。
 - タスクストアはメモリ版だけで動かしました。`A2aAgent` は `task_store_builder` を受け取りますが（コンストラクタの引数で確認）、クラウドで DB 版は動かしていません。
+
+:::details 実際の出力（デプロイ、カードの取得、送信のパス）
+`#` の行は説明として足しました。ステータスの `404` は「そのパスは見つからない」（HTTP 404）です。全体は [`4-1_deploy.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-1_deploy.txt)、[`4-1_agent_card.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-1_agent_card.txt)、[`4-1_send_paths.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-1_send_paths.txt) にあります。
+
+```text
+# policy_agent のデプロイ（時刻は JST）
+deploy start 21:28:52
+The following requirements are missing: {'cloudpickle', 'pydantic'}
+RESOURCE_NAME=projects/<PROJECT>/locations/us-central1/reasoningEngines/<ID>
+end 21:32:19
+
+# エージェントカードの取得
+--- GET /a2a/v1/card
+200
+{
+  "supportedInterfaces": [
+    {
+      "protocolBinding": "HTTP+JSON",
+      "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/<PROJECT>/locations/us-central1/reasoningEngines/<ID>/a2a",
+      "protocolVersion": "1.0"
+    }
+  …
+
+# 2つの送信パスへの POST
+--- POST /a2a/message:send
+200 1.84s
+…
+--- POST /a2a/v1/message:send
+404 1.10s
+{
+  "error": {
+    "code": 404,
+    "message": "Reasoning Engine Execution failed.\nPlease refer to our documentation (https://docs.cloud.google.com/gemini-enterprise-agent-platform/troubleshooting/agent-usage) for checking logs and other troubleshooting tips.\nError Details: {\"detail\":\"Not Found\"}",
+    "status": "NOT_FOUND"
+  }
+}
+```
+:::
 
 ### 分かったこと
 マネージドの `A2aAgent` なら、Agent Runtime で A2A を公開でき、3つのエージェントが連携して UC-1〜3 に答えました。
@@ -447,6 +595,15 @@ Agent Runtime の orchestrator に `user-a` として UC-2 を投げ、答えに
 ### 結果
 専門エージェントだけでなく、orchestrator にも `TRUST_CALLER_USER_ID=true` が要りました。orchestrator に設定しないと、orchestrator が `A2A_USER_<context_id>` を専門エージェントへ渡し、UC-2 の申請が「見つかりません」になりました。
 
+:::details 実際の出力（orchestrator に設定がないときの UC-2）
+1行目が orchestrator を通した答え、2行目が `status_agent` を直接呼んだ答えです。全体は [`4-2_user_id.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-2_user_id.txt) にあります。
+
+```text
+orchestrator 1.47 TASK_STATE_COMPLETED ['[stub] {"result": "[stub] {\\"error\\": \\"APP-0001 は見つかりません。\\"}"}'] None
+status_agent 1.04 TASK_STATE_COMPLETED ['[stub] {"application": {"amount": 18420, "applicant": "user-a", "id": "APP-0001", "note": "", "status": "承認待ち", "title": "大阪出張の交通費"}}'] None
+```
+:::
+
 ### 分かったこと
 専門エージェントの前に orchestrator を通すときは、`user_id` の信頼設定が全員に要ります。
 
@@ -455,6 +612,8 @@ Agent Runtime の orchestrator に `user-a` として UC-2 を投げ、答えに
 orchestrator に UC-1〜3 を10回ずつ投げます。呼び出しには ADC のベアラートークンを付けます。A2A のリクエストの上限との関係を見るため、呼び出しの間隔を1秒と13秒の2通りにしました。
 
 :::details 実行したコマンド
+ファイル: [`runtime_measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/runtime_measure.py)
+
 ```bash
 uv run python -m experiments.runtime_measure uc --repeat 10 --pace 1
 uv run python -m experiments.runtime_measure uc --repeat 10 --pace 13
@@ -465,7 +624,7 @@ uv run python -m experiments.runtime_measure uc --repeat 10 --pace 13
 ### 結果
 「期待する内容を含む」は、答えに[題材のユースケース](#題材のユースケース)の表の内容が含まれた回数です。
 
-| 間隔 | UC | 期待する内容を含む | HTTP 429 | 中央値 |
+| 間隔 | UC | 期待する内容を含む | 上限超過で拒否（HTTP 429） | 中央値 |
 | --- | --- | --- | --- | --- |
 | 1秒 | UC-1 | 10/10 | 0 | 1.38秒 |
 | 1秒 | UC-2 | 6/10 | 1 | 1.24秒 |
@@ -474,15 +633,37 @@ uv run python -m experiments.runtime_measure uc --repeat 10 --pace 13
 | 13秒 | UC-2 | 10/10 | 0 | 1.27秒 |
 | 13秒 | UC-3 | 10/10 | 0 | 1.27秒 |
 
-Service Usage API で確認した A2A の既定のクォータは、プロジェクトとリージョンごとに、メッセージ送信の POST が1分あたり10回、ストリーミングの POST が1分あたり10回、GET が1分あたり100回でした。上限を超えると、Runtime の入口が 429 を返し、コンテナのログには出ません。UC-3 は orchestrator への POST 1回と専門エージェントへのストリーミング2回を使います。
+Service Usage API で確認した A2A の既定のクォータは、プロジェクトとリージョンごとに、メッセージ送信の POST が1分あたり10回、ストリーミングの POST が1分あたり10回、GET が1分あたり100回でした。上限を超えると、Runtime の入口がリクエストを上限超過のエラー（HTTP 429）で拒否し、コンテナのログには出ません。UC-3 は orchestrator への POST 1回と専門エージェントへのストリーミング2回を使います。
 
-専門エージェントへの呼び出しが 429 になったときは、orchestrator がその 429 を「A2A request failed: HTTP Error 429」という文字列としてツールの結果にし、タスクは `COMPLETED` で終わりました。呼び出し元からは成功に見えます。
+専門エージェントへの呼び出しがレート制限で拒否されたときは、orchestrator がそのエラーを「A2A request failed: HTTP Error 429」（429 は上限超過を表すステータス）という文字列としてツールの結果にし、タスクは `COMPLETED` で終わりました。呼び出し元からは成功に見えます。
 
 13秒間隔の UC-1 で期待する内容を含まなかった1回の理由は、答えの本文を保存していなかったため、確認できていません。
 
+:::details 実際の出力（上限超過で拒否された回数、答えの文字列、クォータ）
+`#` の行は説明として足しました。`429` はリクエストの上限超過（HTTP 429 Too Many Requests）を表します。全体は [`4-3_specialist_429.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-3_specialist_429.txt)、[`4-3_runtime_uc_pace1.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-3_runtime_uc_pace1.json)、[`4-3_runtime_uc_pace13.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-3_runtime_uc_pace13.json)、[`4-3_summary_pace13.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-3_summary_pace13.txt)、[`4-3_quota.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-3_quota.txt) にあります。
+
+```text
+# 1秒間隔の集計（UC、HTTP ステータス、タスクの状態、期待する内容を含むか）と件数
+Counter({('UC-1', 200, 'TASK_STATE_COMPLETED', True): 10, ('UC-3', 429, None, False): 8, ('UC-2', 200, 'TASK_STATE_COMPLETED', True): 6, ('UC-2', 200, 'TASK_STATE_COMPLETED', False): 3, ('UC-3', 200, 'TASK_STATE_COMPLETED', False): 2, ('UC-2', 429, None, False): 1})
+
+# 13秒間隔の集計
+UC-1 n=10 answered=9 http429=0 median=1.27 min=1.11 max=1.44 first=1.40
+UC-2 n=10 answered=10 http429=0 median=1.27 min=0.63 max=1.37 first=1.29
+UC-3 n=10 answered=10 http429=0 median=1.27 min=1.24 max=1.34 first=1.29
+
+# 専門エージェントへの呼び出しが上限超過で拒否されたときの答え
+200 1.39 TASK_STATE_COMPLETED ['[stub] {"result": "[stub] {\\"…（POL-001 の本文は省略）… {"result": "A2A request failed: HTTP Error 429: Client error \'429 Too Many Requests\' for url \'https://us-central1-aiplatform.googleapis.com/v1beta1/projects/<PROJECT>/locations/us-central1/reasoningEngines/<ID>/a2a/message:stream\'\\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/429"}'] None
+
+# 既定のクォータ（説明、単位、上限）
+A2A Agent get requests like getTask, agent card, getPushNotificationConfigs. | 1/min/{project}/{region} | 100 
+A2A Agent post requests like sendMessage, cancelTask, and createPushNotificationConfig. | 1/min/{project}/{region} | 10 
+A2A Agent stream post requests like sendMessageStream, resubscribe. | 1/min/{project}/{region} | 10 
+```
+:::
+
 ### 分かったこと
-- A2A のクォータは同じプロジェクトとリージョンの全員で共有します。他の作業と同時に動かすと、自分の呼び出しが 429 になることがあります。
-- 専門エージェントの 429 は orchestrator の答えの文字列になり、タスクの状態は成功のままです。HTTP のステータスやタスクの状態だけを見ていると、見逃すので、答えの内容を確認する必要があります。
+- A2A のクォータは同じプロジェクトとリージョンの全員で共有します。他の作業と同時に動かすと、自分の呼び出しがレート制限で拒否される（HTTP 429）ことがあります。
+- 専門エージェントがレート制限（HTTP 429）で拒否されたことは orchestrator の答えの文字列になるだけで、タスクの状態は成功のままです。HTTP のステータスやタスクの状態だけを見ていると、見逃すので、答えの内容を確認する必要があります。
 
 ## 4-4 A2A のタイムアウト（Agent Runtime）
 ### 手順
@@ -491,6 +672,8 @@ Service Usage API で確認した A2A の既定のクォータは、プロジェ
 3. 手元の orchestrator から、A2A のタイムアウトを10秒と20秒にして UC-2 を呼びます。
 
 :::details 実行したコマンド
+ファイル: [`runtime_timeout.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/runtime_timeout.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/deploy/cli.py)、[`runtime_timeout.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/runtime_timeout.yaml)
+
 `terraform apply` までは 4-1 と同じです。`RUNTIME_FAULT_JSON` は検証用の遅延をランタイムに渡す環境変数です。
 
 ```bash
@@ -519,6 +702,25 @@ uv run python -m experiments.runtime_timeout run
 54.7s data: {"artifactUpdate": ...
 ```
 
+:::details 実際の出力（届いた行と、タイムアウトを変えた呼び出し）
+保存した JSON を1件1行にまとめました。各行の末尾は保存の時点で打ち切られています。全体は [`4-4_runtime_timeout.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/4-4_runtime_timeout.json) にあります。
+
+```text
+2.4s data: {"task": {"id": "b342d24f-341f-45e6-909d-b8de132e817b"
+2.4s data: {"statusUpdate": {"taskId": "b342d24f-341f-45e6-909d-b
+18.1s : ping - 2026-12-06 23:58:38.795327+00:00
+28.6s data: {"statusUpdate": {"taskId": "b342d24f-341f-45e6-909d-b
+28.6s data: {"statusUpdate": {"taskId": "b342d24f-341f-45e6-909d-b
+33.7s : ping - 2026-12-06 23:58:53.796500+00:00
+49.5s : ping - 2026-12-06 23:59:08.797412+00:00
+54.7s data: {"statusUpdate": {"taskId": "b342d24f-341f-45e6-909d-b
+54.7s data: {"artifactUpdate": {"taskId": "b342d24f-341f-45e6-909d
+54.7s data: {"statusUpdate": {"taskId": "b342d24f-341f-45e6-909d-b
+{"a2a_timeout": 10.0, "seconds": 12.0, "answered": false, "text": "[stub] {\"result\": \"A2A request failed: Client Request timed out\"}"}
+{"a2a_timeout": 20.0, "seconds": 54.4, "answered": true, "text": "[stub] {\"result\": \"[stub] {\\\"application\\\": {\\\"amount\\\": 18420, \\\"applicant\\\": \\\"user-a\\\",…"}
+```
+:::
+
 ### 分かったこと
 Agent Runtime の入口を通しても接続維持の行は届き、15秒を超える A2A のタイムアウトは手元と同じく切れませんでした。確かめたのは手元の orchestrator から Agent Runtime の `status_agent` を呼ぶ構成です。orchestrator も Agent Runtime に置いた構成では確かめていません。
 
@@ -538,6 +740,8 @@ Agent Runtime の入口を通しても接続維持の行は届き、15秒を超�
 X と Y を `XYXYX` の順に交互に実行しました（連鎖3回、個別2回）。各回の前に1000秒待つので、全体で約93分です。待っている間はコンピュートの課金がありません。
 
 :::details 実行したコマンド
+ファイル: [`runtime_measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/runtime_measure.py)、[`cold_chain.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/cold_chain.yaml)
+
 ```bash
 uv run python -u -m experiments.runtime_measure chain --pattern XYXYX --wait 1000
 ```
@@ -565,6 +769,25 @@ uv run python -u -m experiments.runtime_measure chain --pattern XYXYX --wait 100
 
 「個別のコールドスタートの合計」は、`policy_agent`、`status_agent`、orchestrator の平均（約37.1、43.3、22.4）を足した約103秒です。連鎖の約64秒はその約62%でした。全呼び出しが `COMPLETED` で、期待する内容を含みました。
 
+:::details 実際の出力（各呼び出しの所要時間）
+端末の出力の結果の行です。`role`、`at_jst`、`error`（すべて `None`）の項目は省きました。全体は [`5-1_runtime_chain_output.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/5-1_runtime_chain_output.txt)、[`5-1_runtime_chain.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/5-1_runtime_chain.json) にあります。
+
+```text
+{'cycle': 0, 'kind': 'X', 'label': 'chain_cold', 'uc': 'UC-3', 'http': 200, 'seconds': 63.87, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 0, 'kind': 'X', 'label': 'chain_warm', 'uc': 'UC-3', 'http': 200, 'seconds': 1.69, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 1, 'kind': 'Y', 'label': 'policy_cold', 'uc': 'UC-1', 'http': 200, 'seconds': 31.91, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 1, 'kind': 'Y', 'label': 'status_cold', 'uc': 'UC-2', 'http': 200, 'seconds': 43.43, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 1, 'kind': 'Y', 'label': 'orchestrator_cold', 'uc': 'UC-1', 'http': 200, 'seconds': 23.04, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 2, 'kind': 'X', 'label': 'chain_cold', 'uc': 'UC-3', 'http': 200, 'seconds': 63.45, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 2, 'kind': 'X', 'label': 'chain_warm', 'uc': 'UC-3', 'http': 200, 'seconds': 1.59, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 3, 'kind': 'Y', 'label': 'policy_cold', 'uc': 'UC-1', 'http': 200, 'seconds': 42.35, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 3, 'kind': 'Y', 'label': 'status_cold', 'uc': 'UC-2', 'http': 200, 'seconds': 43.1, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 3, 'kind': 'Y', 'label': 'orchestrator_cold', 'uc': 'UC-1', 'http': 200, 'seconds': 21.84, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 4, 'kind': 'X', 'label': 'chain_cold', 'uc': 'UC-3', 'http': 200, 'seconds': 63.68, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+{'cycle': 4, 'kind': 'X', 'label': 'chain_warm', 'uc': 'UC-3', 'http': 200, 'seconds': 1.96, 'state': 'TASK_STATE_COMPLETED', 'answered': True}
+```
+:::
+
 ### 分かったこと
 - 停止後の最初の呼び出しはエージェント1つにつき20〜40秒台掛かり、ウォームの10倍以上でした。
 - 連鎖のコールドは個別の合計の約103秒ではなく、約64秒で、足し算に近いという想定は外れました。約64秒は orchestrator のコールド（約22秒）に専門エージェントの長い方（約43秒）を足した約66秒に近い値です。呼び出しの順序は 5-2 で確認しました。
@@ -575,6 +798,8 @@ uv run python -u -m experiments.runtime_measure chain --pattern XYXYX --wait 100
 5-1 で確かめられなかった呼び出しの順序を調べるために、3つのエージェントを改めてデプロイしました。orchestrator には専門エージェントへのリクエストの送信と応答の終了の時刻をログに出させ、Cloud Logging から読み出します。3つとも停止した状態（1000秒の待機後）で orchestrator に UC-3 を投げる測定を2回行いました。
 
 :::details 実行したコマンド
+ファイル: [`call_order.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/call_order.py)、[`call_trace.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/call_trace.py)、[`call_order.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/predictions/call_order.yaml)
+
 ```bash
 # deploy.cli create を RUNTIME_TRACE_CALLS=true を付けて3つ分実行したあと
 uv run python -u -m experiments.call_order run --cycles 2 --wait 1000
@@ -600,6 +825,54 @@ uv run python -u -m experiments.call_order run --cycles 2 --wait 1000
 | UC-3 の応答が返る（全体） | 110.5 | 96.9 | 87.7 |
 | 直後のウォームの UC-3（所要時間） | 1.6 | 2.1 | 1.8 |
 
+:::details 実際の出力（Cloud Logging から読み出した時刻の記録）
+ログの時刻を呼び出し元が UC-3 を送ってからの秒数に直し、同じ内容の重複した行は1行にしました。`#` の行は説明です。全体は [`5-2_call_order.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/5-2_call_order.json)、[`5-2_call_order_output.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/5-2_call_order_output.txt)、[`5-2_call_order_other_deploy.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/5-2_call_order_other_deploy.json)、[`5-2_call_order_other_deploy_output.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/02-split-unit/logs/5-2_call_order_other_deploy_output.txt) にあります。
+
+```text
+# 1回目（全体 110.53秒）
+  22.97 executor_ready orchestrator
+  22.98 executor_ready orchestrator
+  23.13 execute orchestrator
+  28.26 request_sent policy_agent GET /v1/card
+  28.27 request_sent status_agent GET /v1/card
+  81.67 executor_ready status_agent
+  88.50 response_headers status_agent GET /v1/card
+  88.50 response_closed status_agent GET /v1/card
+  88.50 request_sent status_agent POST /message:stream
+  88.66 execute status_agent
+  91.85 response_headers status_agent POST /message:stream
+  91.98 response_closed status_agent POST /message:stream
+ 107.06 executor_ready policy_agent
+ 108.53 response_headers policy_agent GET /v1/card
+ 108.53 response_closed policy_agent GET /v1/card
+ 108.53 request_sent policy_agent POST /message:stream
+ 108.67 execute policy_agent
+ 110.23 response_headers policy_agent POST /message:stream
+ 110.24 response_closed policy_agent POST /message:stream
+# 2回目（全体 96.89秒）
+  42.82 executor_ready orchestrator
+  42.83 executor_ready orchestrator
+  43.28 execute orchestrator
+  46.14 request_sent policy_agent GET /v1/card
+  46.15 request_sent status_agent GET /v1/card
+  70.27 executor_ready policy_agent
+  70.28 executor_ready policy_agent
+  70.44 response_headers policy_agent GET /v1/card
+  70.44 response_closed policy_agent GET /v1/card
+  70.45 request_sent policy_agent POST /message:stream
+  70.57 execute policy_agent
+  72.11 response_headers policy_agent POST /message:stream
+  72.14 response_closed policy_agent POST /message:stream
+  94.01 executor_ready status_agent
+  94.37 response_headers status_agent GET /v1/card
+  94.37 response_closed status_agent GET /v1/card
+  94.37 request_sent status_agent POST /message:stream
+  94.52 execute status_agent
+  96.66 response_headers status_agent POST /message:stream
+  96.68 response_closed status_agent POST /message:stream
+```
+:::
+
 ### 分かったこと
 - orchestrator は2つの専門エージェントを並行して呼んでいました。連鎖の時間は専門エージェント2つの起動の合計にはならず、遅い方で決まります。
 - 待ち時間の大部分は orchestrator が呼び始めるまで（約28〜46秒）と、停止していた専門エージェントのカードの取得に応答が返るまで（約24〜80秒）でした。どちらの専門エージェントが遅いかは回によって違いました。
@@ -620,7 +893,7 @@ uv run python -u -m experiments.call_order run --cycles 2 --wait 1000
 | DB 版のタスクストアでの再購読（SQLite と PostgreSQL、2プロセス） | 状態は別のプロセスから読めるが、完了は届かない |
 | メモリ版と PostgreSQL 版のタスクストア（手元） | 再起動後と別のプロセスから読めるのは PostgreSQL 版だけ。応答の中央値は0.008秒と0.031秒 |
 | Agent Runtime へのデプロイ | マネージドの `A2aAgent` で3つともデプロイでき、A2A で呼べた |
-| A2A のリクエストの上限 | 既定で1分あたり10回。専門エージェントの 429 は答えの文字列になる |
+| A2A のリクエストの上限 | 既定で1分あたり10回。専門エージェントがレート制限で拒否されても（HTTP 429）、答えの文字列になるだけ |
 | コールドスタートの連鎖 | 3つとも停止した状態の UC-3 は約63〜111秒。専門エージェントは並行して呼ばれる |
 
 事前の想定は各検証で書いた件数を合わせて45件でした。39件が当たり、6件が外れました。
@@ -650,7 +923,7 @@ uv run python -u -m experiments.call_order run --cycles 2 --wait 1000
 - 縮退は答えられない部分を利用者に明示する設計とセットです。
 - 複数インスタンスで再購読を使うなら、`event_stream` の設定を別に確かめる必要があります。
 - メタデータで `user_id` を伝える方法は、呼び出し元の申告を信頼する構成です。信頼してよい呼び出し元だけがサーバーに届くようにする必要があります。
-- A2A のリクエストの上限はプロジェクトとリージョンで共有します。呼び出しの間隔を空けるか、上限の引き上げを検討し、答えの内容に 429 が混ざっていないかを検査します。
+- A2A のリクエストの上限はプロジェクトとリージョンで共有します。呼び出しの間隔を空けるか、上限の引き上げを検討し、答えの内容にレート制限のエラー（HTTP 429）が混ざっていないかを検査します。
 - 停止後の最初の呼び出しを待たせられない用途では、最小インスタンス数を1以上にする選択があります。その分の常時課金が発生します。最小1にした場合の費用と速さは測っていません。
 - クラウドの検証で作った資源は検証後にすべて削除し、一覧で残っていないことを確認しました。請求額は確認していません。公式の単価（1 vCPU あたり毎時0.085 USD、1 GiB あたり毎時0.009 USD）で、リクエストを処理した時間の合計（484秒）を3インスタンス分と見積もると、約0.04 USD です。インスタンスが約3.5時間ずっと課金されたと仮定した上限は約1.1 USD です。1-3 の実モデルの費用は記録したトークン数と公式の単価（100万トークンあたり入力0.30 USD、出力2.50 USD）から約0.09 USD です。4-4 は `status_agent` の1台で、作成から削除まで約10分でした。ずっと課金されたと仮定しても約0.02 USD です。5-2 は3つを作成から削除まで1時間前後で、別のデプロイの分と合わせてずっと課金されたと仮定しても約0.5 USD です。
 
