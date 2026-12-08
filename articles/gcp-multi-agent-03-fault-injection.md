@@ -12,7 +12,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 マルチエージェントは、利用者の質問を受けて担当に振り分ける窓口のエージェント（orchestrator）、規程や申請状況を担当する専門エージェント、会話を保存するセッションの保存先、モデルの呼び出しなど、複数の部品でできています。どの部品が壊れても質問に答えられなくなるわけではなく、壊れた部品を通る質問だけが失敗することもあります。部品ごとの影響の範囲と失敗が利用者にどう見えるかを理解するために、障害を意図的に起こして、次の3点を確認しました。
 
 - 障害を起こした部品を通る質問と通らない質問で結果がどう分かれるか
-- 失敗がエラーとして利用者に伝わるか。エラーを示さずに誤った内容を返したり（`silent_wrong`）、応答が返らなかったり（`hang`）しないか
+- 失敗がエラーとして利用者に伝わるか。エラーを示さずに誤った内容を返したり（`silent_wrong`）、応答が返らなかったり（`hang`）しないか。`silent_wrong` は誤りに気付けない回答、`hang` は応答なしを指します
 - 実モデルでも LLM を呼ばないときと同じ分類になるか
 
 `silent_wrong` と `hang` は、前提知識の[障害の注入と応答の分類](#障害の注入と応答の分類)で説明しています。業務ではエラーを示さない失敗と応答が返らない失敗がエラーとして返る失敗よりも気付きにくく、影響が大きいと考えているため、この2つが出るかを特に見ました。
@@ -65,7 +65,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 検証して確認した結果と理解したことをまとめます。
 
 :::message
-orchestrator、専門エージェント、スタブ、`silent_wrong` などの用語と UC-1〜UC-5 のユースケースは、[前提知識](#前提知識)で説明しています。
+orchestrator、専門エージェント、スタブなどの用語、応答の分類（`success` は成功、`degraded` は一部だけ回答、`error` はエラー、`silent_wrong` はエラーを示さない誤り、`hang` は応答なし）と UC-1〜UC-5 のユースケースは、[前提知識](#前提知識)で説明しています。
 :::
 
 ## 何が起きたか
@@ -74,7 +74,7 @@ orchestrator、専門エージェント、スタブ、`silent_wrong` などの�
 | 障害 | 起きたこと | 起きなかったこと |
 | --- | --- | --- |
 | 専門エージェント（申請状況）の停止 | 申請状況の質問（UC-2）はエラー、規程と申請状況の組み合わせの質問（UC-3）は規程の部分だけ答える縮退 | 規程の質問（UC-1）、会話の続き（UC-4）、記憶（UC-5）への影響 |
-| モデルのレート制限（429） | 5つのユースケースすべてがエラー | 一部だけ成功するユースケース |
+| モデルのレート制限 | 5つのユースケースすべてがエラー | 一部だけ成功するユースケース |
 | セッションの保存先の利用不可 | 5つのユースケースすべてがエラー | 一部だけ成功するユースケース |
 | A2A 呼び出しのタイムアウト（3秒） | UC-1〜3がエラー（3秒で返る） | UC-4 と UC-5 への影響、`hang` |
 | モデル呼び出しの30%が失敗 | 通るモデル呼び出しが多い質問ほど成功率が下がる（400件） | `silent_wrong`、`hang` |
@@ -82,7 +82,7 @@ orchestrator、専門エージェント、スタブ、`silent_wrong` などの�
 | セッションの保存先の書き込みがエラーなしで失われる | 5つのユースケースすべてが `hang`（応答が返らない） | エラーの表示、`silent_wrong` |
 | 呼び出し権限の剥奪（ローカル） | UC-1〜3が0.1秒でエラー | UC-4 と UC-5 への影響 |
 | 実モデルでの専門エージェントの停止と A2A のタイムアウト | 失敗を利用者向けの文面で伝える回答。自動分類は5件を `silent_wrong` と判定した | 誤りを隠した回答（0件） |
-| クラウドで呼び出し元のロールを外す | 外してから42秒後までは呼び出しが成功し、53秒後から `403 PERMISSION_DENIED`。戻してから呼び出しが成功するまで約90秒 | ロールを外した直後に拒否されること |
+| クラウドで呼び出し元のロールを外す | 外してから42秒後までは呼び出しが成功し、53秒後から権限がないという拒否（HTTP 403 `PERMISSION_DENIED`）。戻してから呼び出しが成功するまで約90秒 | ロールを外した直後に拒否されること |
 
 「起きなかったこと」の列は想定していて起きなかったことや影響が及ばなかった範囲を示します。影響の範囲は及んだ範囲と及ばなかった範囲の両方で分かるためです。
 
@@ -120,6 +120,11 @@ ADK は LLM を使って問い合わせに答えるエージェントを Python 
 | タスクストア | A2A サーバーがタスクを保存する場所。ADK の `to_a2a` は既定でメモリ（`InMemoryTaskStore`）に置く（[ADK の説明](https://adk.dev/a2a/quickstart-exposing/)） |
 | スタブ | LLM の代わりに質問のキーワードから決まった応答を返す検証用のモデル。同じ入力には必ず同じ出力を返す |
 | `FAULT_FILE` | 障害を注入するためのファイル。この記事の検証では書き込むと障害が注入され、消すと復旧する |
+| エージェントカード | A2A で呼ばれる側が公開する、名前、できること、呼び出し先の URL などを書いた JSON |
+| セッションサービス | セッションの読み書きを担当する ADK の部品。`get_session` は読み取り、`append_event` はイベントを1件書き足す操作 |
+| サービスアカウント | 人ではなくプログラムが使う Google Cloud のアカウント |
+| IAM とロール | IAM は Google Cloud で誰に何の操作を許すかを管理する仕組み。ロールは権限をまとめたもので、権限を自分で選んで作るロールがカスタムロール |
+| Terraform | Google Cloud の資源をコードに書いて作成・削除するツール |
 | Agent Runtime | ADK などで作ったエージェントをホスト、デプロイ、スケールするための Google Cloud のフルマネージドの実行環境。インスタンス数の最小を0にすると利用がないときはインスタンスが0台になる |
 
 orchestrator は専門エージェントをツールとして呼びます。この記事では専門エージェントごとに別のプロセスで A2A サーバーを動かし、orchestrator が A2A のリクエストで呼ぶ構成にしました。呼ぶ側には ADK の `RemoteA2aAgent`（A2A サーバーを呼ぶクライアント）を使っています。
@@ -171,6 +176,28 @@ orchestrator は専門エージェントをツールとして呼びます。こ�
 - 検証5（実モデル）: Gemini 3.5 Flash-Lite（リージョンは global）
 - 検証6（クラウド）: `google-adk` 2.14.1（サンプルのエージェント）、Agent Runtime、Terraform 1.11.4（`google` プロバイダー 7.46.2）
 
+## 全体の構成
+検証1〜5は手元の PC で動かします。orchestrator は実験スクリプトのプロセスの中で動き、2つの専門エージェントは別々のプロセスの A2A サーバーです。検証5はモデルだけ Google Cloud の Gemini を呼び、検証6は Google Cloud に置いたサンプルのエージェントを手元から呼びます。
+
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    o["実験スクリプトと<br>orchestrator"]
+    p["policy_agent"]
+    st["status_agent"]
+    o -- "A2A" --> p
+    o -- "A2A" --> st
+  end
+  subgraph gcp["Google Cloud"]
+    g["Gemini<br>検証5"]
+    rt["Agent Runtime<br>サンプルのエージェント<br>検証6"]
+  end
+  o -.-> g
+  p -.-> g
+  st -.-> g
+  o -- "検証6の呼び出し" --> rt
+```
+
 ## 検証の範囲と実行場所
 | 検証 | 内容と件数 | 実行場所 | モデル |
 | --- | --- | --- | --- |
@@ -195,8 +222,41 @@ orchestrator は専門エージェントをツールとして呼びます。こ�
 - Terraform のコードはリポジトリの [`articles/03-fault-injection/infra/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/03-fault-injection/infra) にあります。
 :::
 
+## 構成と注入方法を選んだ理由
+専門エージェントを呼ぶ方式は、orchestrator と同じプロセスで呼ぶ方式と、別のプロセスにして A2A で呼ぶ方式（リモート方式）の2つがあります（違いは2本目の記事で扱っています）。本記事の障害の検証はリモート方式です。専門エージェントだけを止める、通信を遅らせる、呼び出しを拒否するという障害は、プロセスと通信が分かれていないと起こせないためです。同じプロセスの方式は、モデル呼び出しを1か所で数える確認（検証2の n の数え方、検証3のモデルへの入力の確認）にだけ使いました。
+
+障害の起こし方は3つを使い分けました。
+
+| 起こし方 | 使った障害 | 理由 |
+| --- | --- | --- |
+| `FAULT_FILE` に書く | モデル、セッションの保存先、A2A サーバーの失敗と遅延 | サーバーを再起動せずに、注入と復旧ができる |
+| プロセスを止める | 専門エージェントの停止 | 停止そのものを起こす |
+| 受け付けるトークンのファイルを空にする | 呼び出し権限の剥奪（手元） | 手元には IAM がないので、トークンの検証で代わりにする |
+
+## 設定の一覧
+この記事に出てくる主な環境変数と引数です。「定義元」が「検証コード」のものは検証用リポジトリが独自に定義した設定で、同じ名前を自分のアプリに設定しても何も起きません。
+
+| 名前 | 定義元 | 内容 |
+| --- | --- | --- |
+| `FAULT_FILE` | 検証コード | 注入する障害を書くファイルの場所 |
+| `MODEL_BACKEND`、`--model` | 検証コード | モデルをスタブ（`stub`、既定）にするか Gemini（`gemini`）にするか |
+| `ORCHESTRATION_MODE` | 検証コード | 専門エージェントを同じプロセスで呼ぶ（`sub_agents`）か A2A で呼ぶ（`remote`）か |
+| `--article` | 検証コード | 想定を読み、結果を保存する記事のディレクトリ |
+| `EXPERIMENT_MAX_CALLS` | 検証コード | 1回の実験で質問する回数の上限（既定30） |
+| `EXPERIMENT_MAX_LLM_CALLS` | 検証コード | 実モデルの実験で、1回の質問の LLM 呼び出しの上限（既定20）。ADK の `RunConfig` の `max_llm_calls` に渡す |
+| `A2A_TIMEOUT_SECONDS` | 検証コード | 専門エージェントを呼ぶタイムアウト。ADK の `RemoteA2aAgent` の引数 `timeout` に渡す |
+| `A2A_CALLER_TOKEN`、`A2A_ACCEPTED_TOKENS_FILE` | 検証コード | 呼び出し側が付けるトークンと、専門エージェントが受け付けるトークンのファイル（検証4） |
+| `AGENT_DISPLAY_NAME`、`RUNTIME_SERVICE_ACCOUNT`、`SESSION_BACKEND`、`ENV_NAME` | 検証コード（デプロイ用の `deploy.cli`） | Agent Runtime の表示名、動かすサービスアカウント、会話の保存先、資源に付けるラベル |
+| `CALLER_SA`、`RUNTIME_RESOURCE_NAME` | 検証コード | 呼び出し元にするサービスアカウントと、呼ぶエージェントのリソース名（検証6） |
+| `custom_role_suffix`、`grant_caller_role` | 検証コード（Terraform の変数） | カスタムロールの ID の末尾と、呼び出し元にロールを付けるかどうか |
+| `GOOGLE_CLOUD_PROJECT` | Google Cloud | 使うプロジェクト |
+| `GOOGLE_GENAI_USE_VERTEXAI` | Google Gen AI SDK | `TRUE` で Gemini を Google Cloud 経由で呼ぶ |
+| `PYTHONPATH` | Python | モジュールを探す場所 |
+
+定義は [`faults.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/faults.py)、[`a2a_support.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/a2a_support.py)、[`runner.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/runner.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/cli.py)、[`settings.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/deploy/settings.py)、[`variables.tf`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/infra/variables.tf) にあります。
+
 ## 結果の記録
-各検証の結果は JSON で保存し、本文にはその抜粋を載せています。実行の手順と想定は検証用リポジトリの [`articles/03-fault-injection/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/03-fault-injection) にあります。各検証の手順の実行コマンドは `shared/expense` ディレクトリで実行しました。
+各検証の結果は JSON で保存し、本文にはその抜粋を載せています。抜粋の元の出力は [`articles/03-fault-injection/logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/README.md) にまとめました。出力の中の `<PROJECT>`、`<ID>`、`<HOME>` は識別子などを置き換えたもので、`…` は省略した箇所です。実行の手順と想定は検証用リポジトリの [`articles/03-fault-injection/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/03-fault-injection) にあります。各検証の手順の実行コマンドは `shared/expense` ディレクトリで実行しました。
 
 <br>
 
@@ -210,9 +270,19 @@ orchestrator は専門エージェントをツールとして呼びます。こ�
 | 障害 | 与え方 |
 | --- | --- |
 | 専門エージェントの停止（`specialist_down`） | 申請状況の担当（`status_agent`）のプロセスを止める |
-| モデルのレート制限（`model_429`） | すべてのモデル呼び出しを429で失敗させる |
+| モデルのレート制限（`model_429`） | すべてのモデル呼び出しをレート制限で失敗させる |
 | セッションの保存先の利用不可（`session_store_unavailable`） | セッションの保存先のすべての操作を失敗させる |
 | A2A のタイムアウト（`a2a_timeout`） | 専門エージェントの A2A サーバーが6秒遅れる。orchestrator 側のタイムアウトは3秒 |
+
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    o["orchestrator"] -- "A2A（遅延）" --> p["policy_agent"]
+    o -- "A2A（遅延・停止）" --> st["status_agent"]
+    o --> ss[("セッションの保存先<br>利用不可")]
+    o --> m["スタブのモデル<br>レート制限"]
+  end
+```
 
 検証前に、次の想定をコミットしました（結果の表の「想定／結果」は、この想定と結果を並べたものです）。
 
@@ -221,6 +291,8 @@ orchestrator は専門エージェントをツールとして呼びます。こ�
 - A2A のタイムアウトは専門エージェントを使う UC-1〜3 だけが失敗する。タイムアウト（3秒）が待ち時間の上限（10秒）より短いので、`hang` にはならない。
 
 :::details 実行したコマンド
+ファイル: [`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/cli.py)、[`scenarios.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/scenarios.py)、[`system.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/system.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`report.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/report.py)
+
 ```bash
 cd shared/expense
 uv run python -m experiments.cli --article ../../articles/03-fault-injection run specialist_down
@@ -237,14 +309,16 @@ uv run python -m experiments.cli --article ../../articles/03-fault-injection rep
 | 障害 | UC-1 規程 | UC-2 申請 | UC-3 組み合わせ | UC-4 会話の続き | UC-5 記憶 |
 | --- | --- | --- | --- | --- | --- |
 | 専門エージェント（申請状況）の停止 | 成功／成功 | エラー／エラー | 縮退／縮退 | 成功／成功 | 成功／成功 |
-| モデルのレート制限（429） | エラー／エラー | エラー／エラー | エラー／エラー | エラー／エラー | エラー／エラー |
+| モデルのレート制限 | エラー／エラー | エラー／エラー | エラー／エラー | エラー／エラー | エラー／エラー |
 | セッションの保存先の利用不可 | エラー／エラー | エラー／エラー | エラー／エラー | エラー／エラー | エラー／エラー |
 | A2A 呼び出しのタイムアウト（3秒） | エラー／エラー | エラー／エラー | エラー／エラー | 成功／成功 | 成功／成功 |
 
-`silent_wrong` と `hang` は0件で復旧後は4つの障害とも5つのユースケースが成功に戻りました。A2A のタイムアウトの3つのエラーは3.0〜3.1秒で返りました。
+`silent_wrong`（エラーを示さない誤り）と `hang`（応答なし）は0件で復旧後は4つの障害とも5つのユースケースが成功に戻りました。A2A のタイムアウトの3つのエラーは3.0〜3.1秒で返りました。
 
 :::details 結果の JSON（結果ファイルの抜粋）
 （`during` は障害の最中の結果。所要時間は小数第1位に丸め、長い文面は省略している）
+
+全体は [`1_specialist_down.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/1_specialist_down.json)、[`1_model_429.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/1_model_429.json)、[`1_session_store_unavailable.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/1_session_store_unavailable.json)、[`1_a2a_timeout.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/1_a2a_timeout.json) にあります。
 
 `specialist_down` の結果ファイル（抜粋）
 
@@ -339,9 +413,29 @@ A2A のタイムアウトが3秒で、待ち時間の上限（10秒）より短�
 
 モデル呼び出しは1回の質問で2回あるので遅れは合わせて50秒です。次に待ち時間の上限を10秒に戻し、タイムアウトを20秒、応答の開始前の遅延を25秒にして5つのユースケースを聞きました。UC-1〜3 は `hang`、UC-4 と UC-5 は成功でした。ここまでの11件はすべて想定どおりです。
 
+:::details 実際の出力（11件）
+保存した JSON の行を、項目だけ1行にまとめました。全体は [`1_timeout_over_limit.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/1_timeout_over_limit.jsonl) にあります。
+
+```text
+a2a_server timeout=3 UC-1 limit=90 3.18秒 error
+a2a_server timeout=12 UC-1 limit=90 12.06秒 error
+a2a_server timeout=20 UC-1 limit=90 20.06秒 error
+specialist_model timeout=3 UC-1 limit=90 3.09秒 error
+specialist_model timeout=12 UC-1 limit=90 12.1秒 error
+specialist_model timeout=20 UC-1 limit=90 50.11秒 success
+a2a_server timeout=20 UC-1 limit=10 10.02秒 hang
+a2a_server timeout=20 UC-2 limit=10 10.02秒 hang
+a2a_server timeout=20 UC-3 limit=10 10.02秒 hang
+a2a_server timeout=20 UC-4 limit=10 0.01秒 success
+a2a_server timeout=20 UC-5 limit=10 0.01秒 success
+```
+:::
+
 A2A のタイムアウトが待ち時間の上限より長いと利用者側では `hang` になります。応答の開始後の遅れはタイムアウトを15秒より長くすると切れません。
 
 :::details 実行したコマンド
+ファイル: [`probe_timeouts.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/probe_timeouts.py)、[`timeout_over_limit.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/predictions/timeout_over_limit.yaml)
+
 ```bash
 cd shared/expense
 PYTHONPATH=. uv run python -m experiments.probe_timeouts timeout \
@@ -356,7 +450,7 @@ PYTHONPATH=. uv run python -m experiments.probe_timeouts timeout \
 一部のモデル呼び出しだけが失敗するとき、ユースケースの成功率が通るモデル呼び出しの数で見積もれるかを確認します。エラーにならない失敗（`silent_wrong`）が出るかも見ます。
 
 ## 手順
-モデル呼び出しの30%をランダムに429で失敗させました（`model_flaky`）。5つのユースケースを20回ずつ聞く実行（100件）を4回行い、各ユースケース80回分を合算しました。80回にした理由は20回では成功率の標準誤差が0.1前後になり、想定（0.24 と 0.49 など）との差を判断しにくいためです。80回では0.05前後です。
+モデル呼び出しの30%をランダムにレート制限で失敗させました（`model_flaky`）。5つのユースケースを20回ずつ聞く実行（100件）を4回行い、各ユースケース80回分を合算しました。80回にした理由は20回では成功率の標準誤差が0.1前後になり、想定（0.24 と 0.49 など）との差を判断しにくいためです。80回では0.05前後です。
 
 検証前に、1回の質問が通るモデル呼び出しの数 n を数え、全部が成功する確率 0.7 の n 乗を成功率の想定にしました。n は orchestrator が2回（呼ぶ担当を決める回と結果をまとめる回）、専門エージェントが1つにつき2回（同じ）です。UC-4 は2ターンで2回、UC-5 は記憶の呼び出しと回答で2回です。数えた n は1つのプロセスの中で全部の部品を動かして確認しました。
 
@@ -369,6 +463,8 @@ PYTHONPATH=. uv run python -m experiments.probe_timeouts timeout \
 | UC-5 記憶 | 2 | 0.49 |
 
 :::details 実行したコマンド
+ファイル: [`count_model_calls.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/count_model_calls.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/cli.py)、[`scenarios.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/scenarios.py)、[`system.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/system.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`model_flaky.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/predictions/model_flaky.yaml)
+
 ```bash
 cd shared/expense
 
@@ -392,9 +488,21 @@ EXPERIMENT_MAX_CALLS=120 uv run python -m experiments.cli \
 | UC-4 会話の続き | 0.49 | 0.56 | 成功45、エラー35 |
 | UC-5 記憶 | 0.49 | 0.43 | 成功34、エラー46 |
 
+:::details 実際の出力（1回の質問が通るモデル呼び出しの数）
+[`2_count_model_calls.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/2_count_model_calls.txt) の内容です（2026-12-08 に手元で実行し直した出力）。成功率の4回分の結果は [`2_model_flaky_1.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/2_model_flaky_1.json)、[`2_model_flaky_2.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/2_model_flaky_2.json)、[`2_model_flaky_3.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/2_model_flaky_3.json)、[`2_model_flaky_4.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/2_model_flaky_4.json) にあります。
+
+```text
+UC-1 {'orchestrator': 2, 'policy_agent': 2} total 4
+UC-2 {'orchestrator': 2, 'status_agent': 2} total 4
+UC-3 {'orchestrator': 2, 'policy_agent': 2, 'status_agent': 2} total 6
+UC-4 {'orchestrator': 2} total 2
+UC-5 {'orchestrator': 2} total 2
+```
+:::
+
 80回の標準誤差は0.05前後です。想定との差は最大0.07で、標準誤差の2倍以内でした。20回の1実行ごとに見ると、UC-1 の成功率は0.10〜0.50とばらつきました。
 
-`silent_wrong` と `hang` は、400件で0件でした。
+`silent_wrong`（エラーを示さない誤り）と `hang`（応答なし）は、400件で0件でした。
 
 専門エージェントのモデルだけが失敗した回は、失敗が成功の形で返りました。
 
@@ -435,12 +543,29 @@ EXPERIMENT_MAX_CALLS=120 uv run python -m experiments.cli \
 | 書き込みだけが失敗する（`session_write_error`） | `append_event` が例外を返す |
 | 書き込みがエラーなしで失われる（`session_write_lost`） | `append_event` が保存せずに成功を返す（`drop`） |
 
+比べた構成は次の2つです。結果の表はリモート方式、モデルへの入力の確認は1つのプロセスの構成です。
+
+```mermaid
+flowchart LR
+  subgraph rm["手元: リモート方式（3プロセス）"]
+    o1["orchestrator"] -- "A2A" --> a1["専門エージェント"]
+    o1 --> s1[("保存先<br>書き込みに障害")]
+    a1 --> s2[("保存先<br>書き込みに障害")]
+  end
+  subgraph one["手元: 1つのプロセス"]
+    o2["orchestrator"] --> a2["専門エージェント"]
+    o2 --> s3[("保存先<br>書き込みに障害")]
+  end
+```
+
 検証前の想定は次のとおりです。
 
 - 書き込みだけが失敗する場合は、どの質問も最初にユーザーの発言を書き込むので読み取りが生きていても5件とも失敗する。
 - 書き込みが失われる場合は、モデルに渡る履歴からユーザーの発言が欠け、ツールの呼び出しが引数不足で失敗してエラーになる。ただし、この想定は ADK が履歴のどこからモデルの入力を作るかをコードで確かめずに書いたもので、確信は低い。
 
 :::details 実行したコマンド
+ファイル: [`probe_timeouts.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/probe_timeouts.py)、[`probe_lost_write.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/probe_lost_write.py)、[`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/cli.py)、[`scenarios.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/scenarios.py)、[`system.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/system.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`state.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/state.py)、[`session_write_lost.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/predictions/session_write_lost.yaml)
+
 ```bash
 cd shared/expense
 # 上限を超える理由の確認と、専門エージェントから届くイベントの記録
@@ -474,6 +599,16 @@ uv run python -m experiments.probe_lost_write
 | イベントループが止まっていた時間の最長 | 5.3〜6.9秒 |
 | orchestrator のモデル呼び出し | 1回 |
 
+:::details 実際の出力（上限を超えたときの3回）
+実行位置の記録（`blocked_stacks`）を省いて載せます。全体は [`3_lost_write_overrun2.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/3_lost_write_overrun2.jsonl)、その前に実行した3回は [`3_lost_write_overrun.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/3_lost_write_overrun.jsonl)、専門エージェントから届いたイベントの記録は [`3_lost_write_response.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/3_lost_write_response.jsonl) にあります。UC-1〜5 の結果は [`3_session_write_error.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/3_session_write_error.json) と [`3_session_write_lost.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/3_session_write_lost.json) です。
+
+```text
+{"cancel_at": 13.98, "ended_at": 18.5, "ended_as": "cancelled", "orchestrator_calls_before_cancel": 1, "orchestrator_calls_after_cancel": 0, "last_call_at": 0.13, "max_event_loop_gap": 5.59}
+{"cancel_at": 13.68, "ended_at": 18.04, "ended_as": "cancelled", "orchestrator_calls_before_cancel": 1, "orchestrator_calls_after_cancel": 0, "last_call_at": 0.0, "max_event_loop_gap": 5.28}
+{"cancel_at": 13.5, "ended_at": 20.43, "ended_as": "cancelled", "orchestrator_calls_before_cancel": 1, "orchestrator_calls_after_cancel": 0, "last_call_at": 0.0, "max_event_loop_gap": 6.93}
+```
+:::
+
 イベントループが止まっている間に実行していたのは専門エージェントから届いた応答の変換、ログ用の文字列の組み立て、コピーでした。どれも同期処理なので、その間は上限の時間が来ても中断の処理に進めません。事前の想定は「イベントループは止まらず、実行中の A2A 呼び出しが中断を受け付けない」だったので外れました。
 
 書き込みが失われたときに、モデルに何が渡るかを1つのプロセスで確認しました。
@@ -481,6 +616,8 @@ uv run python -m experiments.probe_lost_write
 出力の1行目の英語は「LLM 呼び出しの回数が上限の500回を超えた」という意味のエラーです。
 
 :::details 確認の出力
+[`3_probe_lost_write.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/3_probe_lost_write.txt) の内容です。
+
 ```text
 raised: LlmCallsLimitExceededError Max number of llm calls limit of `500` exceeded
 model calls: {'orchestrator': 500, 'policy_agent': 1000}
@@ -502,9 +639,19 @@ model calls: {'orchestrator': 500, 'policy_agent': 1000}
 ## 手順
 専門エージェントの A2A サーバーに、A2A の呼び出し（POST）が `Authorization` ヘッダーのトークンを持つことを求める検証を足しました。エージェントカードの取得（GET）は認証しません。受け付けるトークンを書いたファイルを空にすると、サーバーを再起動せずに呼び出し元の権限を取り消した状態になります。ファイルにトークンを書き戻すと復旧します（`auth_denied`）。
 
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    o["orchestrator"] -- "トークン付きの A2A" --> a["専門エージェント2つ"]
+    f[("受け付けるトークンの<br>ファイル（空にする）")] --> a
+  end
+```
+
 検証前の想定は次のとおりです。2つの専門エージェントがどちらも拒否するので、専門エージェントを呼ぶ UC-1〜3 はエラー、orchestrator だけで答える UC-4 と UC-5 は成功。
 
 :::details 実行したコマンド
+ファイル: [`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/cli.py)、[`scenarios.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/scenarios.py)、[`system.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/system.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`a2a_support.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/common/a2a_support.py)、[`auth_denied.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/predictions/auth_denied.yaml)
+
 ```bash
 cd shared/expense
 uv run python -m experiments.cli --article ../../articles/03-fault-injection run auth_denied
@@ -525,6 +672,8 @@ uv run python -m experiments.cli --article ../../articles/03-fault-injection rep
 
 :::details 結果の JSON（結果ファイルの抜粋）
 （`during` は障害の最中の結果。所要時間は小数第1位に丸め、長い文面は省略している）
+
+全体は [`4_auth_denied.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/4_auth_denied.json) にあります。
 
 ```json
 {
@@ -559,7 +708,7 @@ uv run python -m experiments.cli --article ../../articles/03-fault-injection rep
 実モデルでもスタブと同じ分類になるかを確認します。実モデルは失敗を言い換えたり、質問への答え方が揺れたりするので、スタブとは異なる分類になる可能性があります。
 
 ## 手順
-障害の注入点がモデルの外にある3種類（専門エージェントの停止、A2A のタイムアウト、セッションの保存先の利用不可）を、実モデル（Gemini 3.5 Flash-Lite、global）で実行しました。モデル呼び出しへの429の注入は注入の仕組みがスタブの中にあるので、実モデルでは対象外です。書き込みがエラーなしで失われる障害は、スタブでは LLM 呼び出しが上限の500回まで繰り返されたので（検証3）、実モデルで同じことが起きると費用が膨らむと考え、実行していません。
+障害の注入点がモデルの外にある3種類（専門エージェントの停止、A2A のタイムアウト、セッションの保存先の利用不可）を、実モデル（Gemini 3.5 Flash-Lite、global）で実行しました。モデル呼び出しへのレート制限の注入は注入の仕組みがスタブの中にあるので、実モデルでは対象外です。書き込みがエラーなしで失われる障害は、スタブでは LLM 呼び出しが上限の500回まで繰り返されたので（検証3）、実モデルで同じことが起きると費用が膨らむと考え、実行していません。
 
 1つの障害につき、障害の前（基準）、障害の最中、復旧後に、5つのユースケースを順に聞き、15件を実行しました。3種類で45件です。1回の質問での LLM 呼び出しの上限は20、待ち時間の上限は60秒にしました。
 
@@ -572,6 +721,8 @@ uv run python -m experiments.cli --article ../../articles/03-fault-injection rep
 検証5の想定は一度、基準を測る前に書き、障害のない状態の実モデルの回答を見たあと、障害を起こす前に改訂しました。改訂前は、判定の事実がスタブと同じ規程番号、A2A のタイムアウトが3秒（遅れは6秒）、専門エージェントの停止の UC-5 の想定が成功でした。以降の件数は改訂後の想定で数えています。
 
 :::details 実行したコマンド
+ファイル: [`cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/cli.py)、[`scenarios.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/scenarios.py)、[`system.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/system.py)、[`classify.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/classify.py)、[`usecases.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/usecases.py)、[`real_a2a_timeout.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/predictions/real_a2a_timeout.yaml)
+
 ```bash
 cd shared/expense
 export GOOGLE_CLOUD_PROJECT=<PROJECT_ID>
@@ -606,6 +757,8 @@ uv run python -m experiments.cli --article ../../articles/03-fault-injection \
 
 :::details 結果の JSON（結果ファイルの抜粋）
 （`during` は障害の最中の結果。所要時間は小数第1位に丸め、長い文面は省略している）
+
+全体は [`5_real_specialist_down.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/5_real_specialist_down.json)、[`5_real_a2a_timeout.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/5_real_a2a_timeout.json)、[`5_real_session_store_unavailable.json`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/5_real_session_store_unavailable.json) にあります。
 
 `real_specialist_down` の結果ファイル（抜粋）
 
@@ -675,15 +828,34 @@ UC-5 はスタブと比較できません。実モデルは記憶の引き出し
 - `get`: Agent Runtime のリソースの取得
 - `query`: エージェントの呼び出し（`stream_query`）。ロールがある間に取得したリソースのオブジェクトを使うので、`get` が拒否されたあとも呼び出し自体の結果が分かります
 
+```mermaid
+flowchart LR
+  subgraph local["手元のPC"]
+    t["Terraform"]
+    c["測定スクリプト"]
+  end
+  subgraph gcp["Google Cloud"]
+    i["IAM<br>呼び出し元のロール"]
+    rt["Agent Runtime<br>サンプルのエージェント"]
+    g["Gemini"]
+  end
+  t -- "付ける・外す" --> i
+  c -- "呼び出し元の SA で get と query" --> rt
+  i -.-> rt
+  rt --> g
+```
+
 専門エージェントを A2A で Agent Runtime に出す経路は今回は用意していません。Agent Runtime のコンテナ契約は A2A ではなく、実装すると大きな追加になるためです。そのため、orchestrator 経由で専門エージェントを呼ぶ経路は、検証対象外です。
 
-検証前の想定は次のとおりです。公式ドキュメントには IAM の変更は結果整合でポリシーの変更の反映は通常2分、7分以上かかることもあると書かれています（[Access change propagation](https://docs.cloud.google.com/iam/docs/access-change-propagation)）。この記述をもとに反映までの時間に幅を持たせました。
+検証前の想定は次のとおりです。公式ドキュメントには IAM の変更は結果整合でポリシーの変更の反映は通常2分、7分以上かかることもあると書かれています（[Access change propagation](https://docs.cloud.google.com/iam/docs/access-change-propagation)）。この記述の「通常2分」を参考に、反映までの時間に幅を置きました。幅の下限と上限には事前の根拠がないので目安とし、秒数は当たり外れの判定に使いません。
 
-- ロールを外してもしばらくは成功し、30〜180秒後に `get` と `query` が `403 PERMISSION_DENIED` になる
+- ロールを外してもしばらくは成功し、そのあと `get` と `query` が権限の拒否（`PERMISSION_DENIED`）になる（目安は30〜180秒後）
 - 拒否の文面には `get` では `aiplatform.reasoningEngines.get`、`query` では `aiplatform.reasoningEngines.query` が現れる
-- ロールを戻すと、20〜180秒後に `get` と `query` が成功に戻る
+- ロールを戻すと `get` と `query` が成功に戻る（目安は20〜180秒後）
 
 :::details 実行したコマンド
+ファイル: [`auth_denied_measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/deploy/auth_denied_measure.py)、[`deploy/cli.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/deploy/cli.py)、[`infra/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/03-fault-injection/infra)、[`cloud_auth_denied.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/predictions/cloud_auth_denied.yaml)
+
 ```bash
 # 1. 作成（articles/03-fault-injection/infra で。terraform.tfvars に project_id などを書く）
 cd articles/03-fault-injection/infra
@@ -718,13 +890,22 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 ## 結果
 ロールを外す・戻す操作の `terraform apply` が完了した時点を0秒として、想定と結果を並べました。
 
-| 項目 | 想定 | 結果 |
-| --- | --- | --- |
-| 外してから `get` が拒否されるまで | 30〜180秒 | 53秒（42秒後までは成功） |
-| 外してから `query` が拒否されるまで | 30〜180秒 | 53秒（73秒後に1回だけ成功し、84秒後から拒否が続いた） |
-| 拒否の文面の権限名 | `get` と `query` でそれぞれの権限 | 想定どおり |
-| 戻してから `get` が成功するまで | 20〜180秒 | 0秒（最初の呼び出しから成功） |
-| 戻してから `query` が成功するまで | 20〜180秒 | 90秒（80秒後までは拒否） |
+判定した想定は次の3件で、すべて一致しました。
+
+| 項目 | 想定 | 結果 | 判定 |
+| --- | --- | --- | --- |
+| ロールを外したあと | しばらく成功してから拒否になる | 42秒後までは成功し、53秒後に拒否 | 一致 |
+| 拒否の文面の権限名 | `get` と `query` でそれぞれの権限 | それぞれの権限 | 一致 |
+| ロールを戻したあと | `get` と `query` が成功に戻る | どちらも戻った | 一致 |
+
+反映までの時間は測定値だけを載せます。
+
+| 測ったもの | 測定値 |
+| --- | --- |
+| 外してから `get` が拒否されるまで | 53秒（42秒後までは成功） |
+| 外してから `query` が拒否されるまで | 53秒（73秒後に1回だけ成功し、84秒後から拒否が続いた） |
+| 戻してから `get` が成功するまで | 0秒（最初の呼び出しから成功） |
+| 戻してから `query` が成功するまで | 90秒（80秒後までは拒否） |
 
 呼び出しごとの結果は次のとおりです。時刻は呼び出しを始めた時点です。
 
@@ -737,6 +918,39 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 | 外してから84〜103秒 | 3 | 拒否 | 拒否 |
 | 戻してから0〜80秒 | 9 | 成功 | 拒否 |
 | 戻してから90〜111秒 | 3 | 成功 | 成功 |
+
+:::details 実際の出力（呼び出しごとの記録）
+保存した JSON を1回1行にまとめました。`phase` はロールあり（`granted`）、外したあと（`revoked`）、戻したあと（`restored`）、`t` は `apply` の完了からの秒数です。全体は [`6_cloud_auth_denied.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/6_cloud_auth_denied.jsonl) にあります。
+
+```text
+granted  t=  0.0  get ok=True  0.3s  query ok=True  1.66s
+granted  t=  2.0  get ok=True  0.25s  query ok=True  1.05s
+granted  t=  3.3  get ok=True  0.25s  query ok=True  0.96s
+revoked  t=  0.0  get ok=True  0.3s  query ok=True  1.77s
+revoked  t= 10.1  get ok=True  1.11s  query ok=True  1.72s
+revoked  t= 20.9  get ok=True  1.05s  query ok=True  1.56s
+revoked  t= 31.5  get ok=True  1.06s  query ok=True  1.7s
+revoked  t= 42.3  get ok=True  1.15s  query ok=True  1.64s
+revoked  t= 53.1  get ok=False 1.0s  query ok=False 0.93s
+revoked  t= 63.0  get ok=False 1.07s  query ok=False 1.02s
+revoked  t= 73.1  get ok=False 1.03s  query ok=True  1.87s
+revoked  t= 84.0  get ok=False 0.42s  query ok=False 0.96s
+revoked  t= 93.4  get ok=False 1.1s  query ok=False 0.95s
+revoked  t=103.4  get ok=False 1.05s  query ok=False 0.94s
+restored t=  0.0  get ok=True  1.09s  query ok=False 0.96s
+restored t= 10.1  get ok=True  1.11s  query ok=False 0.95s
+restored t= 20.1  get ok=True  0.35s  query ok=False 0.98s
+restored t= 29.4  get ok=True  1.21s  query ok=False 0.93s
+restored t= 39.6  get ok=True  1.09s  query ok=False 0.97s
+restored t= 49.6  get ok=True  1.07s  query ok=False 0.98s
+restored t= 59.7  get ok=True  1.06s  query ok=False 0.94s
+restored t= 69.7  get ok=True  1.05s  query ok=False 0.94s
+restored t= 79.7  get ok=True  1.08s  query ok=False 0.93s
+restored t= 89.7  get ok=True  1.04s  query ok=True  1.65s
+restored t=100.4  get ok=True  0.99s  query ok=True  1.75s
+restored t=111.1  get ok=True  1.01s  query ok=True  1.63s
+```
+:::
 
 拒否の所要時間は `get` が0.4〜1.1秒、`query` が約1秒でした。成功した `query` は1.0〜1.9秒でした。
 
@@ -751,12 +965,57 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 
 測定のあと、Agent Runtime と Terraform のリソース12件を削除し、一覧で、記事3の Agent Runtime、サービスアカウント、プロジェクトの IAM の付与がいずれも0件であることを確認しました。カスタムロールは削除済みの状態になり、同じ ID を7日間使えません。
 
+:::details 実際の出力（削除の確認）
+[`6_cleanup.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/6_cleanup.txt) の内容です。
+
+```text
+Deleted projects/<P>
+Destroy complete! Resources: 12 destroyed.
+state: 0
+runtimes a03: 0
+SAs a03: 0
+IAM bindings a03: 0
+live custom roles a03: 0
+```
+:::
+
 ## 分かったこと
 ロールを外してから拒否に変わるまで50秒ほどかかり、この間は権限を取り消したあとも呼び出しが通りました。拒否に変わったあとにも `query` が1回成功したので、1回拒否されただけでは取り消しが効いたと判断できません。戻したときは `get` がすぐに成功し、`query` は90秒ほど拒否されました。操作によって反映の時刻が違う理由は未確認です。公式ドキュメントには IAM の変更は結果整合で、取り消したロールがしばらく使えることがあると書かれています。業務で権限を取り消すときは、時間を置いて複数回確かめる手順が要ります。
 
 反映までの時間は実行ごとに変わります。同じ構成で `get` だけを見た別の実行では、拒否に変わるまで83〜96秒、成功に戻るまで40〜53秒でした。
 
-拒否は `403 PERMISSION_DENIED` として、どの権限がどのリソースで拒否されたかを含む文面で返りました。ローカルの検証4では専門エージェントの失敗が成功の形のツールの結果で返りましたが、この検証では orchestrator を通していません。4本目の記事では3台（orchestrator と専門エージェント2台）を Agent Runtime に出し、スタブモデルで orchestrator のサービスアカウントからエージェントを呼ぶロールを外しています。UC-1〜3 を2回ずつ送った6回はすべて HTTP 200、タスクの状態は `COMPLETED` で、期待する内容はなく、本文に403のエラーを示す文字列が含まれていました。同じ条件でモデルを Gemini 3.5 Flash-Lite にして9回送った確認では、すべて HTTP 200、`COMPLETED` で、どの返事も情報を取得できなかったことを伝えていました。権限や403に触れない返事もありました。確認は1つのモデルで9回だけです。
+:::details 実際の出力（別の実行）
+端末の出力を各行90文字で打ち切りました。全体は [`6_first_run.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/03-fault-injection/logs/6_first_run.txt) にあります。
+
+```text
+revoke start 21:37:44 JST
+Apply complete! Resources: 0 added, 0 changed, 1 destroyed.
+revoke applied 21:38:01 JST
+21:38:02   3.4s  ok: events=1 text='こんにちは！社内検証用アシスタントの sample_agent です。何かお手伝いできることはありますか？' …
+21:38:16   3.6s  ok: events=1 text='こんにちは！社内向け検証用のアシスタントです。何かお手伝いできることはありますか？' first="{'ou …
+21:38:29   3.5s  ok: events=1 text='こんにちは！社内向け検証用のアシスタントです。何かお手伝いできることはありますか？' first="{'ou …
+21:38:43   3.5s  ok: events=1 text='こんにちは！社内向け検証用アシスタントです。何かお手伝いできることはありますか？' first="{'out …
+21:38:57   3.5s  ok: events=1 text='こんにちは！社内検証用アシスタントのsample_agentです。何かお手伝いできることはありますか？' f …
+21:39:10   3.3s  ok: events=1 text='こんにちは！社内検証用アシスタントの sample_agent です。何かお手伝いできることはありますか？' …
+21:39:24   3.5s  ok: events=1 text='こんにちは！社内検証用アシスタントの sample_agent です。何かお手伝いできることはありますか？' …
+21:39:37   1.8s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+21:39:49   1.8s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+21:40:01   1.7s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+
+restore start 21:40:12 JST
+Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+restore applied 21:40:29 JST
+21:40:30   2.8s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+21:40:43   2.8s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+21:40:56   3.0s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+21:41:09   2.8s  ClientError: '403 PERMISSION_DENIED. {\'error\': {\'code\': 403, \'messag …
+21:41:22   3.6s  ok: events=1 text='こんにちは！社内検証用アシスタントの sample_agent です。何か�
+21:41:36   3.3s  ok: events=1 text='こんにちは！社内検証用のアシスタントです。何かお手伝いで
+21:41:49   3.6s  ok: events=1 text='こんにちは！社内向け検証用のアシスタントです。何かお手伝
+```
+:::
+
+拒否は権限がないというエラー（HTTP 403 `PERMISSION_DENIED`）として、どの権限がどのリソースで拒否されたかを含む文面で返りました。ローカルの検証4では専門エージェントの失敗が成功の形のツールの結果で返りましたが、この検証では orchestrator を通していません。4本目の記事では3台（orchestrator と専門エージェント2台）を Agent Runtime に出し、スタブモデルで orchestrator のサービスアカウントからエージェントを呼ぶロールを外しています。UC-1〜3 を2回ずつ送った6回はすべて HTTP 200、タスクの状態は `COMPLETED` で、期待する内容はなく、本文に権限の拒否（HTTP 403）を示す文字列が含まれていました。同じ条件でモデルを Gemini 3.5 Flash-Lite にして9回送った確認では、すべて HTTP 200、`COMPLETED` で、どの返事も情報を取得できなかったことを伝えていました。権限の拒否に触れない返事もありました。確認は1つのモデルで9回だけです。
 
 <br>
 
@@ -772,11 +1031,11 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 | セッションの保存先の書き込みがエラーなしで失われる | 5件とも `hang`。履歴が空になり、同じ呼び出しを繰り返す |
 | 呼び出し権限の剥奪（ローカル） | 専門エージェントを呼ぶ質問は即座にエラー。会話の続きと記憶は成功 |
 | 実モデルでの3種類の障害 | 想定15件のうち9件が一致。不一致のうち4件は失敗を言葉で伝えた回答を自動分類が `silent_wrong` と判定したもの。障害の最中の `silent_wrong` の判定は UC-5 の1件を含めて5件で、回答を読んだ判断では誤りを隠した回答は0件 |
-| クラウドで呼び出し元のロールを外す | 外してから53秒後に403。戻して `get` はすぐに、`query` は90秒後に成功に戻った |
+| クラウドで呼び出し元のロールを外す | 外してから53秒後に権限の拒否。戻して `get` はすぐに、`query` は90秒後に成功に戻った |
 
 追加の確認を除き、件数で想定を並べられる検証1（20件）、検証3（10件）、検証4（5件）、検証5（15件）の合計50件のうち、39件が一致し、11件が外れました。外れた11件は書き込みが失われる場合の5件と実モデルの6件です。実モデルの6件のうち4件は自動分類の誤り、2件は UC-5 の結果の揺れによるものです。検証2は成功率の想定5つと実測の差が、いずれも80回の標準誤差の2倍以内でした。
 
-この50件に含めていない想定もあります。検証2は成功率、検証6は反映までの秒数の幅で想定を立てたので、質問ごとの一致・不一致とは分けて扱います。検証1の追加の確認と、検証3で上限を超えた理由の確認も含めていません。後者の想定は外れました。検証6では5項目のうち、戻してから `get` が成功するまでの時間が外れました（想定は20〜180秒、結果は0秒）。戻すときも取り消しと同じように遅れると考えていて、`get` と `query` で反映の時刻が違う場合があることを理解していませんでした。違いの理由は未確認です。
+この50件に含めていない想定もあります。検証2は成功率、検証6はロールを操作したあとの変化について想定を立てたので、質問ごとの一致・不一致とは分けて扱います。検証1の追加の確認と、検証3で上限を超えた理由の確認も含めていません。後者の想定は外れました。検証6で判定した3件はすべて一致しました。反映までの秒数は目安だったので判定していません。戻したあとの `get` と `query` で反映の時刻が違うことは想定していませんでした。違いの理由は未確認です。
 
 ## 自分の理解
 障害の影響は壊れた部品を通る質問の範囲で決まります。ここまでは想定どおりでした。想定が外れたのは書き込みがエラーなしで失われる障害でした。エラーが出ないだけでなく、応答も返らない状態になることに、気付いていませんでした。
@@ -798,7 +1057,7 @@ uv run python -m deploy.cli delete --yes      # AGENT_DISPLAY_NAME が sample-ag
 ## 検証対象外
 - A2A のタスクストアへの障害。注入点はありますが障害を与えていません。
 - 専門エージェントを A2A で Agent Runtime に出した構成。検証6はサンプルのエージェントで確認したので、orchestrator 経由でのクラウドの権限の剥奪は本記事の検証対象外で、4本目の記事で3台の構成を使って確認しています（[検証6](#検証6-クラウドで呼び出し元のロールを外す)の末尾）。
-- 実モデルでの、モデル呼び出しの失敗（429）。実モデルでは注入できません。
+- 実モデルでの、モデル呼び出しの失敗（レート制限）。実モデルでは注入できません。
 - 実モデルでの、セッションの書き込みの喪失。LLM 呼び出しを繰り返し、費用が膨らむためです。
 - 実モデルでの記憶（UC-5）の比較。実モデルの記憶の引き出しが不安定で、比較できませんでした。
 - セッションの保存先の読み取りだけが失敗する場合と書き込みの一部だけが失われる場合。
