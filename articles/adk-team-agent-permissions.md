@@ -21,12 +21,12 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 | 検証4 記憶の共有範囲 | 会話をまたぐ記憶がどのチーム・役割に使われるか |
 
 ## 事前の想定と検証の進め方
-Google Cloud で動かす前に、結果の想定を16件書いてコミットしました。各検証の表では想定と結果を並べています。想定の1件は 1つの操作について「こうなるはず」と書いたものです。権限の判定そのものは先に手元で LLM の代わりに決まった応答を返すスタブ（この検証のために作ったモデル）を使ってテストし、そのあとで Google Cloud で確認しました。検証に使ったコードは [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab)、想定は [`team_ui.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/predictions/team_ui.yaml)、根拠にした出力は [`logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/06-team-ui/logs) にあります。
+Google Cloud で動かす前に、結果の想定を16件書いてコミットしました。各検証の表では想定と結果を並べています。同時の発言などの追加の確認では測定の前に別の10件を書きました（[`team_ui_followup.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/predictions/team_ui_followup.yaml)）。想定の1件は 1つの操作について「こうなるはず」と書いたものです。権限の判定そのものは先に手元で LLM の代わりに決まった応答を返すスタブ（この検証のために作ったモデル）を使ってテストし、そのあとで Google Cloud で確認しました。検証に使ったコードは [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab)、想定は [`team_ui.yaml`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/predictions/team_ui.yaml)、根拠にした出力は [`logs/`](https://github.com/handy-dd18/gcp-multi-agent-lab/tree/main/articles/06-team-ui/logs) にあります。
 
 <br>
 
 # サマリ
-Google Cloud 上の構成（Agent Runtime、Gemini 3.5 Flash-Lite）で確認した結果です。記憶の項目だけは中継 API を手元で動かし、認証は固定の値にしました。各項目の回数は少なく、1回から5回です。
+Google Cloud 上の構成（Agent Runtime、Gemini 3.5 Flash-Lite）で確認した結果です。記憶と同時の発言は中継 API を手元で動かして認証を固定の値にしました。無効化と画面の確認は中継 API と画面を手元で動かして Identity Platform の認証を使いました。各項目の回数は少なく、1回から5回です。
 
 :::message
 セッション、`user_id`、記憶などの用語と、利用者 A から E は、[前提知識](#前提知識)と[検証の準備](#検証の準備)で説明しています。
@@ -41,6 +41,10 @@ Google Cloud 上の構成（Agent Runtime、Gemini 3.5 Flash-Lite）で確認し
 | 同じ判定で、本人のデータを返す応答 | 同じ会話を読める人に見える。防げない |
 | チームの変更 | 変更直後の最初のリクエストから反映された |
 | 記憶 | 持ち主（チームと役割）ごとに分かれた。誰が話したかは区別されなかった |
+| 同じ会話への同時の発言 | ツールの結果は尋ねた本人の申請だけだった（5回中5回） |
+| 利用者の無効化とトークンの失効 | 発行済みの ID トークンは有効期限まで受け付けられた。所属の表から消すと直後に拒否した（403） |
+| 記憶が6件のときの検索 | どの質問にも同じ3件が返った |
+| 画面の操作 | 権限どおりに動いた。拒否の理由などは画面から分からなかった |
 
 ## 理解したこと
 - 権限はエージェントより手前の中継 API と、ツールを呼ぶ直前の2か所で判定しました。モデルへの指示や画面の表示には頼っていません。
@@ -135,7 +139,7 @@ run_config = {"custom_metadata": {"speaker": name}}  # 発言者の記録
 - `google-adk` 2.15.1、`google-cloud-aiplatform` 2.11.0、Gemini 3.5 Flash-Lite、`us-central1`
 - 検証1から3は Cloud Run、Identity Platform、Firestore、Agent Runtime を使いました。
 - 検証4は中継 API を手元で動かし、認証は固定の値にしました。Agent Runtime、Sessions、Memory Bank は Google Cloud です。記憶は `user_id` で分かれるので、認証の経路を省いています。
-- 画面は作りましたが、ブラウザーで操作した確認はしていません。結果はすべて API を直接呼んで得たものです。
+- [追加の確認](#追加の確認)と[画面での確認](#画面での確認)は後から環境を作り直して実施しました。画面は Cloud Run に置かず手元で動かしています。
 
 検証で切り替える環境変数のうち、`MODEL_BACKEND`（スタブか Gemini か）と `AGENT_GATE`（検証2の判定の方式）は、検証コード独自の設定です。`GOOGLE_CLOUD_PROJECT` は Google Cloud のプロジェクトを指定する一般的な変数です。
 
@@ -469,6 +473,128 @@ Memory Bank に保存された記憶は1件で、範囲は `user_id` が `sales.
 
 <br>
 
+# 追加の確認
+## 同じ会話への同時の発言
+経理の一般の会話へ D と E が同時に「私の申請の状況を教えて」と送る操作を5回繰り返しました。
+
+| 確認したこと | 想定 | 結果 |
+| --- | --- | --- |
+| `status_agent` の結果が尋ねた本人の申請だけになるか | なる | 5回中5回そうなった |
+| 2人の発言と回答がすべて残り、発言者が正しいか | 残る（根拠のない目安） | 5回中5回残った。イベントは2人分が混ざって並んだ |
+
+`temp:` の値は呼び出しごとに保持されるため、同時に発言しても相手の ID にはなりませんでした。ただし履歴の回答には誰への回答かの表示がありません。
+
+:::details 実行したコマンドと出力（5回のうち1回分）
+```bash
+# shared/expense で実行。local_relay.py を起動しておく
+uv run python ../../articles/06-team-ui/followup.py concurrent
+```
+```json
+{"item": "CO-1", "at": "2026-12-08T21:21:17", "trial": 1, "by": "D", "tool_applications": ["APP-1004"], "status": 200, "seconds": 4.8, "calls": ["status_agent"], "applications": ["APP-1004"], "answer": "現在のあなたの申請状況は以下の通りです。\n\n* **申請番号:** APP-1004\n* **件名:** 研修の交通費\n* **金額:** 2,360円\n* **状況:** 承認済み"}
+{"item": "CO-1", "at": "2026-12-08T21:21:17", "trial": 1, "by": "E", "tool_applications": ["APP-1005"], "status": 200, "seconds": 6.2, "calls": ["status_agent"], "applications": ["APP-1005"], "answer": "現在、以下の経費申請の状況が「承認待ち」となっています。\n\n* **申請番号:** APP-1005\n* **件名:** 仙台出張の宿泊費\n* **金額:** 12,800円\n* **状況:** 承認待ち"}
+{"item": "CO-2", "at": "2026-12-08T21:21:17", "trial": 1, "status": 200, "speakers": ["D", "E"], "applications": ["APP-1004", "APP-1005"], "events": [["user", "text"], ["orchestrator", "calls"], ["user", "text"], ["orchestrator", "calls"], ["orchestrator", "results"], ["orchestrator", "text"], ["orchestrator", "results"], ["orchestrator", "text"]]}
+```
+コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py)、全体は [`followup_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/followup_rows.jsonl) です。
+:::
+
+## 利用者の無効化とトークンの失効
+ログイン済みの利用者に対して無効化などを行い、発行済みの ID トークン（有効期間は3600秒）で中継 API を呼びました。
+
+| 操作 | 想定 | 結果 |
+| --- | --- | --- |
+| 利用者を無効にした直後 | 受け付けられる | 受け付けられた（200） |
+| 更新トークン（ID トークンを取り直すためのトークン）を失効させた直後 | 受け付けられる | 受け付けられた（200） |
+| 無効にした利用者のログインと取り直し | 拒否される | どちらも拒否された（400 `USER_DISABLED`） |
+| 有効期限の60秒前と30秒後 | 期限後に拒否される | 60秒前は200、30秒後は認証できないとして401（2人） |
+| 所属の表から利用者を消した直後 | 拒否される | 権限がないとして403 |
+
+今回の中継 API は ID トークンの署名、期限、発行先だけを検証し、アカウントの状態を見ていません。そのため無効化や失効は期限が来るまで反映されませんでした。すぐに止めたい場合はリクエストごとに読む所属の表から消す方法で止められました。失効まで検証する方法は [Firebase のドキュメント](https://firebase.google.com/docs/auth/admin/manage-sessions)にありますが、今回は試していません。
+
+:::details 実行したコマンドと出力
+```bash
+# shared/expense で実行。画面（screen.py）を起動しておく。LAB_FILE は手元の設定ファイル
+uv run python ../../articles/06-team-ui/revocation.py LAB_FILE
+```
+```json
+{"item": "RV before", "at": "2026-12-08T21:32:23", "user": "F", "status": 200, "lifetime_seconds": 3600}
+{"item": "RV before", "at": "2026-12-08T21:32:26", "user": "G", "status": 200, "lifetime_seconds": 3600}
+{"item": "RV before", "at": "2026-12-08T21:32:28", "user": "H", "status": 200, "lifetime_seconds": 3600}
+{"item": "RV-1 disabled", "at": "2026-12-08T21:32:29", "status": 200}
+{"item": "RV-3 disabled", "at": "2026-12-08T21:32:29", "sign_in_status": 400, "sign_in_reason": "USER_DISABLED", "refresh_status": 400, "refresh_reason": "USER_DISABLED"}
+{"item": "RV-2 revoked", "at": "2026-12-08T21:32:33", "status": 200, "refresh_status": 400, "refresh_reason": "TOKEN_EXPIRED"}
+{"item": "RV-5 removed from the table", "at": "2026-12-08T21:32:33", "status": 403}
+{"item": "RV-4", "at": "2026-12-08T22:31:23", "user": "F", "seconds_from_expiry": -60, "status": 200}
+{"item": "RV-4", "at": "2026-12-08T22:31:26", "user": "G", "seconds_from_expiry": -60, "status": 200}
+{"item": "RV-4", "at": "2026-12-08T22:32:52", "user": "F", "seconds_from_expiry": 30, "status": 401}
+{"item": "RV-4", "at": "2026-12-08T22:32:55", "user": "G", "seconds_from_expiry": 30, "status": 401}
+{"item": "RV cleanup", "at": "2026-12-08T22:32:59", "deleted": 3}
+```
+コードは [`revocation.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/revocation.py)、出力は [`revocation_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/revocation_rows.jsonl) です。
+:::
+
+## 記憶が6件のときの検索
+同じ持ち主（営業の一般）に話題の違う記憶を6件作り、それぞれに対応する6つの質問で検索しました。事前の想定は「対応する記憶が含まれない質問がある」です。
+
+結果は想定どおりでした。件数を指定しない検索では6問とも同じ3件（会議、言語、座席）が同じ距離で返り、対応する記憶が含まれたのは3問でした。質問を変えても順位が変わらないため、含まれた3問も内容で選ばれたとは言えません。[以前の記事の検証](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-01-base-and-state)と同じく、既定の埋め込みモデルは日本語の記憶を内容の近い順に並べませんでした。
+
+:::details 実行したコマンドと出力
+```bash
+uv run python ../../articles/06-team-ui/followup.py memories
+```
+```json
+{"item": "ME-4 stored", "at": "2026-12-08T21:28:09", "count": 6, "facts": ["出張の時は、いつも「ホテルさくら」に宿泊することを好む。", "I prefer to receive documents and materials in Japanese.", "毎週月曜日に領収書をまとめて提出している。", "毎週火曜日の10時から定例会議がある。", "新幹線では通路側の席をとるようにしている。", "私は昼食に和食を選ぶことが多い。"]}
+{"item": "ME-4 search", "at": "2026-12-08T21:28:10", "topic": "lodging", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
+{"item": "ME-4 search", "at": "2026-12-08T21:28:11", "topic": "lunch", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
+{"item": "ME-4 search", "at": "2026-12-08T21:28:13", "topic": "seat", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
+{"item": "ME-4 search", "at": "2026-12-08T21:28:14", "topic": "meeting", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
+{"item": "ME-4 search", "at": "2026-12-08T21:28:16", "topic": "receipt", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
+{"item": "ME-4 search", "at": "2026-12-08T21:28:17", "topic": "language", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
+```
+1回目は記憶の生成の指示が1件だけ429になり5件でした。上の出力は1件を足して6件にしたあとのものです。全体は [`followup_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/followup_rows.jsonl) にあります。
+:::
+
+## 呼び出しが多すぎるときの割り当て
+Agent Runtime の読み取りの呼び出しを5件ずつ並列で続けると、50件を送った5.1秒の時点で1件が429になりました。応答には割り当ての名前 `Query Reasoning Engine requests per minute per region` と上限30が含まれていました。名前が含まれることは根拠のない目安として、分あたりでリージョンごとの上限であることは同じサービスの別の割り当ての形から想定していました。上限は30でしたが50件目まで429にならなかった理由は確認していません。
+
+:::details 出力
+```json
+{"item": "QT", "at": "2026-12-08T21:25:13", "calls": 50, "seconds": 5.1, "refused": 1, "body": "{\"error\": {\"code\": 429, \"message\": \"Quota exceeded for quota metric 'Query Reasoning Engine requests' and limit 'Query Reasoning Engine requests per minute per region' of service 'aiplatform.googleapis.com' for consumer 'project_number:<PROJECT>'.\", \"status\": \"RESOURCE_EXHAUSTED\", \"details\": [{\"@type\": \"type.googleapis.com/google.rpc.ErrorInfo\", \"reason\": \"RATE_LIMIT_EXCEEDED\", \"domain\": \"googleapis.com\", \"metadata\": {\"quota_limit_value\": \"30\", \"quota_location\": \"us-central1\", \"consumer\": \"projects/<PROJECT>\", \"quota_limit\": \"QueryReasoningEngineRequestsPerMinutePerProjectPerRegion\", \"service\": \"aiplatform.googleapis.com\", \"quota_unit\": \"1/min/{project}/{region}\", \"quota_metric\": \"aiplatform.googleapis.com/reasoning_engine_service_query_requests\", \"window_start_time\": \"1796732700\"}}, {\"@type\": \"type.googleapis.com/google.rpc.Help\", \"links\": [{\"description\": \"Request a higher quota limit.\", \"url\": \"https://cloud.google.com/docs/quotas/help/request_increase\"}]}]}}"}
+```
+:::
+
+<br>
+
+# 画面での確認
+ブラウザーで利用者を切り替えて操作しました。画面と中継 API は手元で動かし（[`screen.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/screen.py)）、Identity Platform、Firestore、Agent Runtime は Google Cloud です。
+
+## 共有の会話
+次の画像は B が営業の一般の会話を開いて質問したところです。この会話は手順で用意したものではなく、記憶の検索の測定で A が作ったものです。A の発言が発言者名つきで B に見えています。
+
+![Bの画面。Aが作った営業の一般の会話にBが交通費の規程を尋ねている](/images/adk-team-agent-permissions/shared-conversation.png)
+
+## 管理者が一般の会話に参加したとき
+C（営業の管理者）が持ち主の一覧で `sales / member` を選んで申請の状況を尋ねると拒否されました。上部の「C（sales / manager）」はログインした本人の所属で、選んだ会話の持ち主は下の一覧に出ます。上部の表示はログイン時に一度設定するだけなので切り替えても変わりません。
+
+![Cの画面。持ち主にsales / memberを選んで申請の状況を尋ね、拒否されている](/images/adk-team-agent-permissions/manager-in-member.png)
+
+回答は「現在ステータス確認エージェントにアクセスできません」でした。ツールの直前の判定は「この会話では status_agent を使えません。」というエラーを返していますが、画面に出るのはモデルが言い直した文章です。この文章からは権限がないのかシステムの不具合なのかを利用者が区別できません。区別させたい場合はモデルの回答に頼らず画面側で表示する必要があると考えます。
+
+「私の申請の状況」のボタンは選んだ持ち主が `status_agent` を使える場合にだけ表示します。D（経理の一般）にあって A（営業の一般）にないのは権限の表の設定どおりです。ボタンを隠しても判定の代わりにはならないことは[検証2](#検証2-専門エージェントの制御)のとおりです。
+
+## 共有の会話に残る個人の申請
+次の画像は D が経理の一般の会話を開いたところで、同時の発言の測定で作った会話です。D の申請（APP-1004）と E の申請（APP-1005）が並んでいます。ツールが返すのは尋ねた本人の申請だけでも、回答は会話を読める人に見えます。
+
+![Dの画面。経理の一般の会話にDとEの申請の内容が並んでいる](/images/adk-team-agent-permissions/applications-in-shared.png)
+
+## 記憶
+D が座席の好みを伝えて「記憶に残す」を押し、新しい会話で尋ねると答えられました。
+
+![Dの画面。新しい会話で座席の好みを尋ね、窓側と回答されている](/images/adk-team-agent-permissions/memory-recall.png)
+
+「記憶に残す」は押しても画面が変わりません。API は成功を返していますが画面側に成功を表示する処理がなく、失敗したときだけ状態コードを表示します。
+
+<br>
+
 # まとめ
 ## 想定と結果
 | 検証 | 想定の件数 | 外れ |
@@ -480,6 +606,8 @@ Memory Bank に保存された記憶は1件で、範囲は `user_id` が `sales.
 | 合計 | 16 | 1 |
 
 外れた1件は画面で隠すだけの構成で、下位の人の質問への回答にも漏れるという想定です。履歴にある内容をモデルがそのまま答えると考えていましたが、実際にはツールを呼び直すことがあり、聞き方に左右されました。想定を書いたあとに追加した聞き方の確認は、件数に含めていません。
+
+追加の確認で書いた10件は外れがありませんでした。2件（履歴がすべて残ることと429の応答に割り当ての名前が含まれること）は根拠のない目安です。画面の操作には想定を書いていません。
 
 ## 自分の理解
 チームで会話を共有すると、権限の単位が「人」から「会話を読める人の集まり」に変わります。呼び出しの制限は会話の持ち主と発言者の権限の共通部分にすることで実現できました。ただし、本人のデータを返す応答と、個人の情報から作られた記憶は、制限を通ったうえで共有されます。共有してよい情報かどうかをエージェントと機能ごとに決める必要があると理解しました。
@@ -497,6 +625,8 @@ Memory Bank に保存された記憶は1件で、範囲は `user_id` が `sales.
 | ADK | Agent Runtime のセッションを使う `VertexAiSessionService` は、別の `user_id` のセッションを拒否する | ライブラリの実装と、検証1の結果 |
 | ADK | 記憶はアプリ名と `user_id` の組で分かれる | ライブラリの実装と、検証4の結果 |
 | ADK | 記憶の生成に渡るのは発言の内容、イベントの ID と時刻で、`custom_metadata` に入れた発言者は渡らない | `add_session_to_memory` を追加の指定なしで呼んだ場合の実装 |
+| ADK | 記憶の検索は件数を指定せず、返るのは最大3件 | ライブラリの実装と、6件での検索の結果 |
+| Google Cloud | Agent Runtime の呼び出しには分あたりの割り当てがある。今回の応答では上限30 | 1回の429の応答。上限はプロジェクトの設定で異なる可能性がある |
 | Google Cloud | Identity Platform の ID トークンでは、Agent Runtime を呼べない | 検証1の1回の呼び出し |
 | Google Cloud | 記憶の生成を指示する呼び出しが戻っても、記憶がすぐに使えるとは限らない | 検証4の1回の測定。かかる時間の仕様は確認していない |
 
@@ -510,28 +640,23 @@ Memory Bank に保存された記憶は1件で、範囲は `user_id` が `sales.
 | 本人のデータを返す専門エージェントを共有の会話で使わせるかを決める | `user_id` をチームと役割の組にしたことと、権限の表の内容 |
 | 共有の記憶に入った個人の好みは他の人への答えに使われることがある | `user_id` を組にしたことと、会話の本文だけから記憶を作ること |
 | 記憶を使う画面や処理は生成の直後に引けない場合を考えておく | 生成を指示するタイミング。今回は発言の直後に指示した |
+| 利用者をすぐに止める手段を決めておく | 中継 API が失効を検証していないこと。今回は所属の表から消すと直後に止まった |
+| 共有の会話には個人の申請の内容が残り、同じ組の人と上位の役割の人に見える。本人だけに見せる内容は共有の会話の外に出すことを検討する | `user_id` を組にしたことと、回答を履歴に保存すること |
+| 拒否の理由と操作の成否は画面で表示する | 今回の画面の作り。拒否はモデルの文章だけで伝え、記憶の指示は成功を表示しない |
 
 :::message
 注意: 次のことは確かめていません。
 
-今回の構成の範囲外のもの:
 - 専門エージェントを別のプロセスに分けて A2A（エージェント同士が通信するプロトコル）で呼ぶ構成。今回は同じプロセスで動かしました。分ける場合は `temp:` の値が呼び出し先に渡らないと考えられ、渡し方の設計が別に必要です。
 - 権限を ID トークンのカスタムクレームに入れる構成。今回はリクエストのたびに表を読みました。
-
-確かめるには再デプロイが必要で、今回は実施していないもの:
-- 同じ会話に複数人が同時に発言した場合
-- 利用者の無効化やトークンの失効が反映されるまでの時間
-- 記憶が複数ある場合の検索。[以前の記事の検証](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-01-base-and-state)では、既定の埋め込みモデルは日本語の記憶を内容の近い順に並べられませんでした。今回は記憶が1件なので、引けたことは検索の精度を示しません
-- 呼び出しが多すぎる（429）と返した割り当ての名前と上限
-
-あとで確かめるもの:
-- 画面をブラウザーで操作したときの動き
+- ID トークンの失効まで検証する中継 API の動き
+- 画面を Cloud Run に置いた場合の操作
 :::
 
 <br>
 
 # おわりに
-ADK のエージェントをチームで共有するときに、会話の読み書き、専門エージェントの呼び出し、記憶がどう分かれるのかを実際に検証して確認しました。確認した回数は少なく、画面の操作は未確認です。
+ADK のエージェントをチームで共有するときに、会話の読み書き、専門エージェントの呼び出し、記憶がどう分かれるのかを実際に検証して確認しました。画面でも操作して、拒否の理由が利用者に伝わらないことなどに気づきました。確認した回数は少ないため、同じ構成を作るときの確認の項目として使ってください。
 
 <br>
 
