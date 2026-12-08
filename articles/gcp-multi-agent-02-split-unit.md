@@ -3,7 +3,8 @@ title: "ADKの専門エージェントの呼び出し方式について実行し
 emoji: "🔀"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "a2a", "multiagent", "ai"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、専門エージェントを同じプロセスで呼ぶ場合と別のプロセスにして A2A で呼ぶ場合とで何が変わるのかを、実際に検証して確認しました。
