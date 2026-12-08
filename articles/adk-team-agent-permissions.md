@@ -95,6 +95,49 @@ run_config = {"custom_metadata": {"speaker": name}}  # 発言者の記録
 
 `temp:` は ADK の決まりで、この値はセッションに保存されません。そのため、同じ会話を何人かが使っても前の人の値は残りません。コードは [`team/agent.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/agent.py) と [`web/app.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/web/app.py) です。
 
+## エージェントを呼び出す流れ
+各検証でエージェントに発言を送る操作は、Python のスクリプトがエージェントを直接呼ぶのではなく、中継 API に HTTP で送ります。エージェントを呼ぶのは中継 API です。記憶の検索と割り当ての確認の一部は、スクリプトから Agent Runtime を直接呼んでいます。
+
+**1. 測定スクリプトが中継 API に発言を送る**（[`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6348958fe28dd8b247e7757ebf0cde4f3e/articles/06-team-ui/measure.py#L52-L65)）
+
+```python
+def call(tok, method, path, **kw):
+    headers = {"Authorization": f"Bearer {tok}"} if tok else {}   # 利用者の ID トークン
+    return http.request(method, f"{URL}/api/{path}", headers=headers, **kw)
+
+# 発言を送る（conv は "conversations/{チーム}/{役割}/{セッション ID}"）
+r = call(tok, "POST", f"{conv}/messages", json={"text": text})
+```
+
+**2. 中継 API が権限を決める**（[`web/app.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6348958fe28dd8b247e7757ebf0cde4f3e/shared/expense/web/app.py#L113-L123)）
+
+```python
+allowed = allowed_agents(directory, who, o, gate)   # 呼べる専門エージェント
+delta = state_delta(who.actor_id, allowed)          # 本人の ID と一緒に渡す値
+events = await backend.send(o.id, session_id, message.text, delta, who.name)
+```
+
+`who` は ID トークンで確認した利用者、`o` は会話の持ち主です。どちらも `owner` と `principal` という判定の関数を通ったあとの値です。
+
+**3. 中継 API が Agent Runtime のエージェントを呼ぶ**（[`team/backend.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/1d86eb6348958fe28dd8b247e7757ebf0cde4f3e/shared/expense/expense/team/backend.py#L177-L190)）
+
+```python
+body = {
+    "class_method": "async_stream_query",           # AdkApp のメソッド
+    "input": {
+        "user_id": owner_id,                         # 会話の持ち主（sales.member など）
+        "session_id": session_id,
+        "message": text,
+        "state_delta": state_delta,
+        "run_config": {"custom_metadata": {"speaker": speaker}},
+    },
+}
+async with self.http.stream("POST", f"{self.url}:streamQuery?alt=sse", json=body) as r:
+    ...  # 返ってくるイベントを1件ずつ読む
+```
+
+`self.url` はデプロイしたエージェントの REST の URL で、中継 API のサービスアカウントの認証情報を付けて呼びます。コードはいずれも抜粋で、コメントはこの記事で足しました。
+
 <br>
 
 # 検証の準備
@@ -180,6 +223,8 @@ Browser key (auto created by Firebase)	2026-12-07T15:10:15.813331Z	27
 同じ操作の一式を中継 API を直す前と後の2回実行しました（直した内容は[実装でつまずいた点](#実装でつまずいた点)）。
 
 :::details 実行したコマンドと出力の読み方
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 # shared/expense で実行。接続先は環境変数 RELAY_URL などで渡す（検証コード独自の名前）
 uv run python ../../articles/06-team-ui/measure.py owner
@@ -321,6 +366,8 @@ def gate_specialists(tool, args, tool_context):
 手順1から3を新しい会話で3回繰り返し、手順4を追加で3回実行しました。
 
 :::details 実行したコマンドと出力の読み方
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 # 中継 API を AGENT_GATE=ui_only にして実行
 uv run python ../../articles/06-team-ui/measure.py ui_only
@@ -388,6 +435,8 @@ uv run python ../../articles/06-team-ui/measure.py rephrased
 次の手順を毎回新しい会話で繰り返しました。回数の5回は 1回目の実行の2回と2回目の実行の3回の合計です。2つの実行の間に中継 API を直しました（保存されたイベントの発言者の読み取りと、呼び出しが多すぎるとき（HTTP 429）の再試行など）。権限を判定する処理は変えていません。
 
 :::details 実行したコマンドと出力の読み方
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 # 中継 API を AGENT_GATE=owner（既定）にして実行。検証1と同じ実行
 uv run python ../../articles/06-team-ui/measure.py owner
@@ -450,6 +499,8 @@ uv run python ../../articles/06-team-ui/measure.py owner
 権限を ID トークンのカスタムクレーム（利用者ごとの任意の情報）に入れる方法もあります。表を読まずに判定できる一方、トークンを取り直すまで内容が変わらないと考えられます。今回は変更を次のリクエストから反映させたいので、表をリクエストのたびに読む方式にしました。
 
 :::details 実行したコマンドと出力の読み方
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 uv run python ../../articles/06-team-ui/measure.py change
 ```
@@ -498,6 +549,8 @@ flowchart LR
 ```
 
 :::details 実行したコマンドと出力の読み方
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 # shared/expense で実行。AGENT_RESOURCE はデプロイしたエージェントの名前（検証コード独自の変数）
 uv run python ../../articles/06-team-ui/local_relay.py &
@@ -591,6 +644,8 @@ flowchart LR
 目的は 2人が同時に発言しても、本人の ID が入れ替わらず履歴が欠けないことの確認です。
 
 :::details 実行したコマンド
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 # shared/expense で実行。local_relay.py を起動しておく
 uv run python ../../articles/06-team-ui/followup.py concurrent
@@ -715,6 +770,8 @@ F と G の同じトークンで、有効期限の60秒前と30秒後に呼び�
 目的は記憶が複数あるときに質問に対応する記憶が返るかの確認です。
 
 :::details 実行したコマンド
+発言がエージェントに届くまでのコードは[エージェントを呼び出す流れ](#エージェントを呼び出す流れ)で説明しています。
+
 ```bash
 uv run python ../../articles/06-team-ui/followup.py memories
 ```
