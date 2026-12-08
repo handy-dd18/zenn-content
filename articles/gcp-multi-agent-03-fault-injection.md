@@ -6,6 +6,8 @@ topics: ["googlecloud", "adk", "a2a", "faultinjection", "ai"]
 published: true
 publication_name: "ariseanalytics"
 ---
+この記事は[ARISE analytics Advent Calendar 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の6日目の記事です。
+
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、部品に障害が起きたときに、どのユースケースがどう壊れるのかを実際に検証して確認しました。
 

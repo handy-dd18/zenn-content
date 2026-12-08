@@ -6,6 +6,8 @@ topics: ["googlecloud", "adk", "a2a", "multiagent", "ai"]
 published: true
 publication_name: "ariseanalytics"
 ---
+この記事は[ARISE analytics Advent Calendar 2026](https://zenn.dev/ariseanalytics/articles/9f5ae8720fd714)の5日目の記事です。
+
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、専門エージェントを同じプロセスで呼ぶ場合と別のプロセスにして A2A で呼ぶ場合とで何が変わるのかを実際に検証して確認しました。
 
