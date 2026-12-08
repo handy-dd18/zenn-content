@@ -20,7 +20,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 会話履歴、タスク、記憶といった用語は[前提知識](#前提知識)で説明しています。
 
 ## 検証した保存先と選んだ理由
-保存先はADK と a2a-sdk（A2A のサーバーを作るためのライブラリ）が公式に提供している実装から選びました。公式の実装をすべて網羅したわけではなく、手元だけで確認できて費用がかからないものから、Google Cloud 上のマネージドサービスへと順に調べています。次の4つの検証に分けました。
+保存先は ADK と a2a-sdk（A2A のサーバーを作るためのライブラリ）が公式に提供している実装から選びました。公式の実装をすべて網羅したわけではなく、手元だけで確認できて費用がかからないものから、Google Cloud 上のマネージドサービスへと順に調べています。次の4つの検証に分けました。
 
 | 検証 | 調べる保存先 | 確認すること |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ flowchart LR
 ```
 
 ## 事前の想定と検証の進め方
-動かす前に結果の想定を書いてコミットしました。想定の1件は1つの操作について、実行前に「こうなるはず」と書いた期待する結果です（たとえば「インメモリで再起動すると、セッションのイベントが消える」）。各検証の表では1行を1件として想定と結果を並べています。検証したあとで想定と結果を突き合わせます。想定が外れた箇所は理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
+動かす前に結果の想定を書いてコミットしました。想定の1件は1つの操作について、実行前に「こうなるはず」と書いた期待する結果です（たとえば「インメモリで再起動すると、セッションのイベントが消える」）。各検証の表では 1行を1件として想定と結果を並べています。検証したあとで想定と結果を突き合わせます。想定が外れた箇所は理解が足りていなかった点です。検証に使ったコードと想定は [GitHub のリポジトリ](https://github.com/handy-dd18/gcp-multi-agent-lab) にあります。
 
 ## シリーズの構成
 本記事は ADK と Google Cloud でマルチエージェントを作りながら仕組みを理解するシリーズの1本目で、全部で5本あります。1本目と2本目はエージェントを構成する部品の挙動、3本目は部品が壊れたときの影響、4本目と5本目は業務で使うときに加わる権限や文書検索を確認します。
@@ -120,7 +120,7 @@ flowchart LR
 
 # 前提知識
 ## ADK とこの記事で使う用語
-ADK はLLM を使って問い合わせに答えるエージェントを Python などで書くためのフレームワークです。この記事には次の用語が出てきます。
+ADK は LLM を使って問い合わせに答えるエージェントを Python などで書くためのフレームワークです。この記事には次の用語が出てきます。
 
 | 用語 | 意味 |
 | --- | --- |
@@ -491,7 +491,7 @@ flowchart LR
   ag -->|実環境で検証| fs
 ```
 
-検証1の再起動の手順でセッションの保存先だけを Firestore にしました。タスクの保存先はFirestore の実装がないため、インメモリのままです。手元のエミュレータと、Google Cloud 上の実環境の Firestore の両方で検証しました。事前の想定は4件です（記憶の検索に関する想定は 2-2 に書きます）。
+検証1の再起動の手順でセッションの保存先だけを Firestore にしました。タスクの保存先は Firestore の実装がないため、インメモリのままです。手元のエミュレータと、Google Cloud 上の実環境の Firestore の両方で検証しました。事前の想定は4件です（記憶の検索に関する想定は 2-2 に書きます）。
 
 :::details 実行したコマンド
 ファイル: [`firestore_ops.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/experiments/firestore_ops.py)、[`persistence.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/01-base-and-state/persistence.py)、[`main.tf`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/01-base-and-state/infra-firestore/main.tf)
@@ -727,7 +727,7 @@ flowchart LR
 ```
 
 ## 3-1 デプロイの設定
-`SESSION_BACKEND` と `MEMORY_BACKEND` は、この検証用のエージェントに用意した環境変数で、ADK の設定ではありません（[`config.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/sample_agent/config.py)、[`adk.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/server/adk.py)）。`SESSION_BACKEND` は`memory` ならセッションと記憶をインメモリに差し替え、`managed` なら ADK のエージェントを Agent Runtime で動かすための Google Cloud の SDK のクラス `AdkApp` の既定（Sessions と Memory Bank）に任せます。`MEMORY_BACKEND` を `memory_bank` にすると、エージェントに記憶を読むツールが追加されます。再起動や再デプロイのあとに残る構成を調べるため、`managed` と `memory_bank` を指定してデプロイしました。起動ログで、`VertexAiSessionService` と `VertexAiMemoryBankService` が使われていることを確認しています。
+`SESSION_BACKEND` と `MEMORY_BACKEND` は、この検証用のエージェントに用意した環境変数で、ADK の設定ではありません（[`config.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/sample_agent/config.py)、[`adk.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/agents/sample_agent/server/adk.py)）。`SESSION_BACKEND` は `memory` ならセッションと記憶をインメモリに差し替え、`managed` なら ADK のエージェントを Agent Runtime で動かすための Google Cloud の SDK のクラス `AdkApp` の既定（Sessions と Memory Bank）に任せます。`MEMORY_BACKEND` を `memory_bank` にすると、エージェントに記憶を読むツールが追加されます。再起動や再デプロイのあとに残る構成を調べるため、`managed` と `memory_bank` を指定してデプロイしました。起動ログで、`VertexAiSessionService` と `VertexAiMemoryBankService` が使われていることを確認しています。
 
 :::details 起動ログ（抜粋）
 ```text
@@ -787,7 +787,7 @@ uv run python -m deploy.cli delete
 :::
 
 ### 結果
-会話履歴に関する事前の想定4件はすべて結果と一致しました。言い換え検索の想定1件は3-4 で扱います。
+会話履歴に関する事前の想定4件はすべて結果と一致しました。言い換え検索の想定1件は 3-4 で扱います。
 
 | 項目 | 操作 | 想定 | 結果 |
 | --- | --- | --- | --- |
@@ -929,7 +929,7 @@ ERROR google_adk...vertex_ai_memory_bank_service: Background ingest_events task 
 
 記憶の生成は ADK の中でバックグラウンドに実行され、失敗は API の戻りには現れず、ランタイムのログにだけ残ります。
 
-同じランタイムでセッションの作成や質問が `FAILED_PRECONDITION` や `'str' object has no attribute 'get'` で失敗することもありました。後者は SDK がエラーの応答を文字列のまま受け取って落ちるもので、本当のエラーはランタイムのログにありました。ランタイムのログには`aiplatform.sessions.get`、`aiplatform.sessions.create`、`aiplatform.sessionEvents.append`、`aiplatform.memories.retrieve` の権限がないという拒否が出ています。`FAILED_PRECONDITION` は、操作の前提が満たされていないことを表すエラーの種類で、この表示だけでは権限の不足だと分かりません。
+同じランタイムでセッションの作成や質問が `FAILED_PRECONDITION` や `'str' object has no attribute 'get'` で失敗することもありました。後者は SDK がエラーの応答を文字列のまま受け取って落ちるもので、本当のエラーはランタイムのログにありました。ランタイムのログには `aiplatform.sessions.get`、`aiplatform.sessions.create`、`aiplatform.sessionEvents.append`、`aiplatform.memories.retrieve` の権限がないという拒否が出ています。`FAILED_PRECONDITION` は、操作の前提が満たされていないことを表すエラーの種類で、この表示だけでは権限の不足だと分かりません。
 
 ### 原因の確認
 拒否された権限を調べると、ランタイムが使うサービスアカウントのロール `roles/aiplatform.user` には、これらの権限が含まれていませんでした。Google が管理するサービスエージェント用のロール `roles/aiplatform.reasoningEngineServiceAgent` には、すべて含まれています。
@@ -1130,7 +1130,7 @@ gcloud projects add-iam-policy-binding <PROJECT_ID> \
 ### 手順
 領収書の文と無関係な3つの文を記憶させ、言い換えの質問で検索します。検索は記憶を生成した直後に行い、インスタンスを停止させる前です。ADK 経由の検索結果には距離が含まれないため、Memory Bank の API でも検索して距離を取得しました。
 
-検索は記憶が生成された内容の違う2つのデプロイで行いました。どちらも同じコードで、「記憶させた文と検索の質問」の4文を1文ずつ別のセッションから記憶に生成させています。
+検索は記憶が生成された内容の違う2つのデプロイで行いました。どちらも同じコードで、「記憶させた文と検索の質問」の4文を 1文ずつ別のセッションから記憶に生成させています。
 
 | デプロイ | サービスアカウントの権限 | 生成された記憶 |
 | --- | --- | --- |
@@ -1250,7 +1250,7 @@ flowchart LR
 ```
 
 1. Terraform でコードを持たない Agent Engine を2つ作ります。一方は既定のモデル、もう一方は `text-multilingual-embedding-002` を指定します。
-2. 同じ日本語の4文を`memories.create` で直接登録します。記憶の生成結果が条件ごとに変わらないようにするためです。
+2. 同じ日本語の4文を `memories.create` で直接登録します。記憶の生成結果が条件ごとに変わらないようにするためです。
 3. 5つの質問で検索し、距離の順位を比べます。
 
 :::details Terraform の定義
@@ -1403,7 +1403,7 @@ multilingual / 量子力学: meeting 0.9791, lunch 1.0122, commute 1.0302, recei
 検証コードの作りや、設定の選び方で変わる内容です。
 
 - 停止のたびに会話を忘れるかは保存先と、インスタンス数の設定に依存します。インメモリを使い、インスタンスが0台になる設定（この検証では最小0）にした場合に起きます。
-- ランタイムの権限の不足は自分で用意したサービスアカウントを指定してデプロイしたことに依存します（Google が管理するサービスエージェント用のロールには、これらの権限が含まれています）。この構成では6つの権限を足すと失敗がなくなりました。サービスアカウントを指定しない場合の動きは、確認していません。
+- ランタイムの権限の不足は自分で用意したサービスアカウントを指定してデプロイしたことに依存します（Google が管理するサービスエージェント用のロールには、これらの権限が含まれています）。この構成では 6つの権限を足すと失敗がなくなりました。サービスアカウントを指定しない場合の動きは、確認していません。
 - 権限の不足がクライアントに `FAILED_PRECONDITION` や `AttributeError` として見えたのは、この検証の呼び出し方と SDK の版での結果です。他の版は確認していません。ランタイムのログで、本当のエラーを確認します。
 - 日本語の記憶が目的の順に並ぶかは選んだ埋め込みモデルに依存しました。この検証は既定のモデルのエージェントと、Terraform でモデルを指定した Memory Bank の比較で、4件の記憶の範囲です。使う言語の文で、複数の記憶を入れて確かめる必要があります。1件だけではそれが返るので動いているように見えます。
 - Memory Bank が日本語の文を英語の文にして記憶することがありました。製品の仕様かどうかは確認していません。日本語で保存されたデプロイと英語で保存されたデプロイでは、検索の距離の出方が違いました。
@@ -1415,14 +1415,14 @@ multilingual / 量子力学: meeting 0.9791, lunch 1.0122, commute 1.0302, recei
 - 多言語の埋め込みモデルを指定した Memory Bank をエージェントに組み込んだ場合の動き
 - ADK 標準の実装以外の保存先（Redis など）
 - 検索結果を距離で絞り込む必要があるか（検証4で、無関係な記憶も返ることは確認）
-- 埋め込みモデルをMemory Bank の作成後に変更できるか
+- 埋め込みモデルを Memory Bank の作成後に変更できるか
 - 足した6つの権限の1つずつがそれぞれ必要かどうか
 :::
 
 <br>
 
 # おわりに
-ADK のエージェントの会話履歴と記憶は保存先によって、再起動後の残り方も日本語での扱いも違うことを実際に検証して確認しました。保存先はADK と a2a-sdk が公式に提供する実装から選んだもので、すべての保存先を網羅してはいません。
+ADK のエージェントの会話履歴と記憶は保存先によって、再起動後の残り方も日本語での扱いも違うことを実際に検証して確認しました。保存先は ADK と a2a-sdk が公式に提供する実装から選んだもので、すべての保存先を網羅してはいません。
 
 次の記事では専門エージェントを同じプロセスで呼ぶ場合と、別のプロセスにして呼ぶ場合の違いを扱います。
 
