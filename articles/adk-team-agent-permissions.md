@@ -1,5 +1,5 @@
 ---
-title: "ADKのエージェントをチームで共有するときの権限制御について実行して確認する"
+title: "チームで共有するAIエージェントの権限制御について動かしながら確認する"
 emoji: "👥"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "identityplatform", "multiagent", "ai"]
