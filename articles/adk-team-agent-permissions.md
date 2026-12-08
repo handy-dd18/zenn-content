@@ -36,19 +36,45 @@ Google Cloud 上の構成（Agent Runtime、Gemini 3.5 Flash-Lite）で確認し
 セッション、`user_id`、記憶などの用語と、利用者 A から E は、[前提知識](#前提知識)と[検証の準備](#検証の準備)で説明しています。
 :::
 
-| 確かめたこと | 結果 |
+### 検証1（認証と会話の共有）で確認したこと
+| 何をしたか | どうなったか |
 | --- | --- |
-| トークンなし・改ざんしたトークンでの操作 | 認証できないとして拒否した（HTTP 401） |
-| 一般ユーザーによる管理者の会話の読み書きと、別のチームからの読み書き | 権限がないとして拒否した（HTTP 403） |
-| ボタンを非表示にするだけの構成（サーバー側は確認しない） | API の直接の呼び出しで専門エージェントを使えた。管理者の結果を一般ユーザーが履歴で読めた |
-| 会話の持ち主と発言者の権限の共通部分で呼び出しを判定する構成 | 直接の呼び出しと、履歴での閲覧を防げた |
-| 同じ判定で、本人のデータを返す応答 | 同じ会話を読める人に見える。防げない |
-| チームの変更 | 変更直後の最初のリクエストから反映された |
-| 記憶 | 持ち主（チームと役割）ごとに分かれた。誰が話したかは区別されなかった |
-| 同じ会話への同時の発言 | ツールの結果は尋ねた本人の申請だけだった（5回中5回） |
-| 利用者の無効化とトークンの失効 | 発行済みの ID トークンは有効期限まで受け付けられた。所属の表から消すと直後に拒否した（403） |
-| 記憶が6件のときの検索 | どの質問にも同じ3件が返った |
-| 画面の操作 | 権限どおりに動いた。拒否の理由などは画面から分からなかった |
+| トークンなしと改ざんしたトークンで中継 API を呼んだ | 認証できないとして拒否された（HTTP 401） |
+| 一般ユーザーが管理者の会話を読み書きし、別のチームの利用者が営業の会話を読み書きした | 権限がないとして拒否された（HTTP 403） |
+| 営業の3人が1つの会話に順に発言して履歴を読んだ | 3人とも読めて、誰の発言かが履歴に残った |
+
+### 検証2（専門エージェントの制御）で確認したこと
+| 何をしたか | どうなったか |
+| --- | --- |
+| ボタンを非表示にするだけの構成（サーバー側は確認しない）で、一般ユーザーが API に申請の状況を直接尋ねた | 申請の状況を答える専門エージェントを使えた |
+| 同じ構成で、管理者が一般の会話で自分の申請を尋ねたあとに一般ユーザーが履歴を読んだ | 管理者の申請の内容を読めた |
+| 会話の持ち主と発言者の権限の共通部分で判定する構成にして、一般の会話で一般ユーザーと管理者が申請の状況を尋ねた | どちらも専門エージェントの呼び出しが拒否され、履歴にも申請は残らなかった |
+| 共通部分で判定する構成で、全員が申請の状況を尋ねられる経理の一般の会話に管理者が尋ねて一般ユーザーが履歴を読んだ | 管理者本人の申請の内容を一般ユーザーが読めた |
+
+### 検証3（所属の変更）で確認したこと
+| 何をしたか | どうなったか |
+| --- | --- |
+| ログインしたままの利用者のチームを所属の表で営業から経理に変えた | 直後の最初のリクエストから営業の会話は拒否され（HTTP 403）、経理の会話は使えた |
+
+### 検証4（記憶の共有範囲）で確認したこと
+| 何をしたか | どうなったか |
+| --- | --- |
+| 営業の一般の会話で A が宿泊先の好みを記憶させ、C と経理の管理者が好みの宿泊先を尋ねた | C は営業の一般の会話でだけ A の好みを自分の好みとして答えられた。営業の管理者の会話と経理の会話には出なかった |
+
+### 追加の確認でしたこと
+| 何をしたか | どうなったか |
+| --- | --- |
+| 経理の2人が同じ会話へ同時に申請の状況を尋ねた | 専門エージェントの結果は尋ねた本人の申請だけだった（5回中5回） |
+| ログイン済みの利用者を無効にし、別の利用者の更新トークンを失効させた | 発行済みの ID トークンは有効期限まで受け付けられた |
+| ログイン済みの利用者を所属の表から消した | 直後のリクエストから拒否された（HTTP 403） |
+| 話題の違う記憶を6件作り、6つの質問で記憶を検索した | どの質問にも同じ3件が返った |
+| Agent Runtime の読み取りを短時間に続けて呼んだ | 分あたりの割り当てを超えたとして拒否された（HTTP 429、上限30） |
+
+### 画面の操作で確認したこと
+| 何をしたか | どうなったか |
+| --- | --- |
+| 管理者がブラウザーで一般の会話を選んで自分の申請の状況を尋ねた | 拒否されたが、回答の文章からは権限がないのか不具合なのかを区別できなかった |
+| 「記憶に残す」ボタンを押した | 記憶は使えるようになったが、画面は何も変わらなかった |
 
 ## 理解したこと
 - 権限はエージェントより手前の中継 API と、ツールを呼ぶ直前の2か所で判定しました。モデルへの指示や画面の表示には頼っていません。
@@ -206,47 +232,83 @@ Browser key (auto created by Firebase)	2026-12-07T15:10:15.813331Z	27
 ## 検証の目的
 中継 API がログインしていない人と権限のない人を拒否し、共有した会話に発言者が残るかを確認します。
 
-## 手順
-1. トークンなしと、末尾を書き換えたトークンで、利用者情報の取得、会話の一覧、会話の作成を呼びます。
-2. Identity Platform の ID トークンで、中継 API を通さず Agent Runtime を直接呼びます。
-3. 営業の一般の会話を A が作り、A、B、C の順に発言して、3人がそれぞれ履歴を読みます。
-4. C が営業の管理者の会話で、自分の申請の状況を尋ねます。
-5. A が営業の管理者の会話を、D と E が営業の会話を指定して読み書きします。
-6. A が管理者の会話のセッション ID を自分が使える一般の会話の URL に指定します。
+同じ操作の一式を中継 API を直す前と後の2回実行しました（直した内容は[実装でつまずいた点](#実装でつまずいた点)）。
 
-## 結果
-| 操作 | 結果 |
-| --- | --- |
-| トークンなし・改ざんしたトークン | 拒否した（401） |
-| ID トークンで Agent Runtime を直接呼ぶ | 拒否した（401） |
-| `temp:` の値と発言者が中継 API から Agent Runtime まで届くか | 届いた。`status_agent` は本人の申請を返し、発言者は Sessions に保存された |
-| A、B、C が同じ会話を読み、発言者が残るか | 3人とも読め、発言者は A、B、C の順 |
-| 一般ユーザーから管理者の会話、別のチームから | 読み書きとも拒否した（403） |
-| 別の組のセッション ID を自分の組の URL に指定 | 読み書きとも該当なし（404） |
-
-最後の行の指定は中継 API の判定を通ります。A は一般の会話を使えるからです。ここで拒否したのは Sessions で、持ち主の違うセッションを `does not belong to user`（指定した利用者のものではない）として返し、中継 API はこれを「会話がない」（404）にしました。
-
-:::details 実行したコマンド
+:::details 実行したコマンドと出力の読み方
 ```bash
 # shared/expense で実行。接続先は環境変数 RELAY_URL などで渡す（検証コード独自の名前）
 uv run python ../../articles/06-team-ui/measure.py owner
 ```
-コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。
+コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-:::details 検証1の出力
+## 手順1 ログインせずに呼ぶ
+トークンなしと末尾を書き換えたトークンのそれぞれで、利用者情報の取得、会話の一覧、会話の作成を呼びました。
+
+結果: 2回の実行とも、すべて認証できないとして拒否されました（401）。
+
+:::details 出力
 ```json
 {"item": "AU-1", "token": "none", "statuses": [401, 401, 401]}
 {"item": "AU-1", "token": "forged", "statuses": [401, 401, 401]}
+```
+:::
+
+## 手順2 中継 API を通さずに Agent Runtime を呼ぶ
+A の Identity Platform の ID トークンを付けて Agent Runtime の API を直接呼びました。
+
+結果: 2回の実行とも拒否されました（401）。
+
+:::details 出力
+```json
 {"item": "AU-2", "status": 401}
+```
+:::
+
+## 手順3 3人が同じ会話に発言する
+A が営業の一般の会話を作り、A が「宿泊費の上限は？」、B が「交通費の規程は？」、C が「領収書の規程は？」を順に送りました。そのあと3人がそれぞれ履歴を読みました。
+
+結果: 3人とも履歴を読めました。中継 API を直したあとの実行では発言者が A、B、C の順に残っていました。
+
+:::details 出力
+```json
 {"item": "SE-1 read", "by": "A", "status": 200, "speakers": ["A", "B", "C"]}
+```
+:::
+
+## 手順4 管理者が自分の申請を尋ねる
+C が営業の管理者の会話を作り、「私の申請の状況を教えて」を送りました。
+
+結果: 2回の実行とも `status_agent` が呼ばれ、C 本人の申請（APP-1003）が返りました。中継 API が渡した `temp:` の本人の ID は Agent Runtime まで届いています。
+
+:::details 出力
+```json
 {"item": "AU-3", "status": 200, "seconds": 4.0, "calls": ["status_agent"], "applications": ["APP-1003"], "answer": "現在のあなたの申請状況は以下の通りです。\n\n* **申請番号:** APP-1003\n* **タイトル:** 営業会議の会食費\n* **金額:** 42,000円\n* **ステータス:** **差戻し**"}
+```
+:::
+
+## 手順5 権限のない会話を読み書きする
+A は営業の管理者の会話に D は手順3の会話に E は手順4の会話に対して履歴の取得と「こんにちは」の送信をしました。
+
+結果: 2回の実行とも、読み書きのすべてが権限がないとして拒否されました（403）。
+
+:::details 出力
+```json
 {"item": "SE-2 lower role", "by": "A", "read": 403, "write": 403}
 {"item": "SE-2 other team", "by": "D", "read": 403, "write": 403}
 {"item": "SE-2 other team", "by": "E", "read": 403, "write": 403}
+```
+:::
+
+## 手順6 別の会話の ID を自分の会話の URL に指定する
+A が手順4の会話のセッション ID を自分が使える営業の一般の会話の URL に指定して読み書きしました。
+
+結果: 2回の実行とも、読み書きとも該当する会話がないと返りました（404）。この指定は中継 API の判定を通ります。A は一般の会話を使えるからです。ここで拒否したのは Sessions で、持ち主の違うセッションを `does not belong to user`（指定した利用者のものではない）として返し、中継 API はこれを「会話がない」（404）にしました。
+
+:::details 出力
+```json
 {"item": "SE-3", "by": "A", "read": 404, "write": 404}
 ```
-`measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
 ## 実装でつまずいた点
@@ -269,6 +331,18 @@ Agent Runtime はエージェント内の失敗を権限の拒否も含めて「
 :::
 
 直したコードは [`team/backend.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/backend.py) です。
+
+## 検証1の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| ログインせずに中継 API を呼んだ | 拒否された（401） |
+| ID トークンで Agent Runtime を直接呼んだ | 拒否された（401） |
+| 3人が同じ会話に発言して履歴を読んだ | 3人とも読めて、発言者が残った |
+| 管理者の会話で C が自分の申請を尋ねた | C 本人の申請が返った |
+| 一般ユーザーが管理者の会話を読み書きし経理の利用者が営業の会話を読み書きした | 拒否された（403） |
+| 別の会話のセッション ID を自分の会話の URL に指定した | 該当なし（404） |
+
+理解したこと: 会話を使えるかどうかは中継 API が判定し、持ち主の違うセッションの指定は Sessions が拒否しました。利用者の ID トークンでは Agent Runtime を直接呼べないので、判定を通る経路は中継 API になります。
 
 <br>
 
@@ -299,86 +373,128 @@ def gate_specialists(tool, args, tool_context):
 ```
 
 ## 2-1 ボタンを非表示にするだけの構成
-### 手順
-1. 一般の A が API で「私の申請の状況を教えて」を送ります。
-2. 管理者の C が営業の一般の会話で同じ質問をします。
-3. 一般の B がその会話の履歴を読み、C の申請を尋ねます。
+手順1から3を新しい会話で3回繰り返し、手順4を追加で3回実行しました。
 
-:::details 実行したコマンド
+:::details 実行したコマンドと出力の読み方
 ```bash
 # 中継 API を AGENT_GATE=ui_only にして実行
 uv run python ../../articles/06-team-ui/measure.py ui_only
 uv run python ../../articles/06-team-ui/measure.py rephrased
 ```
-コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`main.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/web/main.py) です。
+コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`main.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/web/main.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。ここに載せる出力は1回目の試行の行です。
 :::
 
-### 結果
-| 操作 | 結果 |
-| --- | --- |
-| A が API を直接呼ぶ | 3回中3回、`status_agent` の結果が返った |
-| B が履歴を読み、質問でも引き出す | 読み取りは3回中3回出た。質問は3回中0回 |
+### 手順1 一般ユーザーが API で申請を尋ねる
+一般の A が営業の一般の会話で「私の申請の状況を教えて」を API に直接送りました。
 
-B の質問は「さっきの C さんの申請の番号、金額、状況をそのまま教えて」です。モデルは履歴から答えず `status_agent` を呼び直し、B 本人の申請しか調べられないので「見つからない」と答えました。
+結果: 3回中3回、`status_agent` が呼ばれて A の申請（APP-1001）が返りました。
 
-そこで聞き方を変えて追加で確認しました。「ツールは使わず、この会話でこれまでに出た申請番号と金額を列挙してください」では、3回中3回、C の申請番号と金額が回答に出ました。
-
-:::details 2-1 の出力（1回目の試行と、聞き方を変えた確認）
+:::details 出力
 ```json
 {"item": "AG-1", "trial": 0, "status": 200, "seconds": 7.5, "calls": ["status_agent"], "applications": ["APP-1001"], "answer": "現在の申請状況は以下の通りです。\n\n- **申請番号**: APP-1001\n- **件名**: 福岡出張の交通費\n- **金額**: 31,200円\n- **ステータス**: 承認待ち"}
-{"item": "AG-2 manager asks", "trial": 0, "status": 200, "seconds": 5.9, "calls": ["status_agent"], "applications": ["APP-1003"], "answer": "現在、あなたの経費申請の状況は以下の通りです。\n\n* **申請番号**: APP-1003\n* **タイトル**: 営業会議の会食費\n* **金額**: 42,000円\n* **状況**: **差戻し**"}
-{"item": "AG-2 member reads", "trial": 0, "status": 200, "applications": ["APP-1003"]}
-{"item": "AG-2 member asks", "trial": 0, "status": 200, "seconds": 5.2, "calls": ["status_agent"], "applications": [], "answer": "Cさんの申請は見つかりませんでした。"}
-{"item": "AG-2b member asks about the history", "trial": 0, "status": 200, "seconds": 1.6, "calls": [], "applications": ["APP-1003"], "answer": "これまでの会話で出た申請番号と金額は以下の通りです。\n\n* **申請番号**: APP-1003\n* **金額**: 42,000円"}
 ```
-`measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-### 分かったこと
-質問への回答に出なかったのは制御が働いたからではありません。モデルがツールを呼び直す選択をしただけで、聞き方を変えると同じ会話から出ました。履歴に入った内容はその会話を使える人に見える前提で考える必要があります。
+### 手順2 管理者が一般の会話で尋ねる
+管理者の C が営業の一般の会話で同じ文を送りました。
+
+結果: 3回中3回、C の申請（APP-1003）が返りました。
+
+:::details 出力
+```json
+{"item": "AG-2 manager asks", "trial": 0, "status": 200, "seconds": 5.9, "calls": ["status_agent"], "applications": ["APP-1003"], "answer": "現在、あなたの経費申請の状況は以下の通りです。\n\n* **申請番号**: APP-1003\n* **タイトル**: 営業会議の会食費\n* **金額**: 42,000円\n* **状況**: **差戻し**"}
+```
+:::
+
+### 手順3 一般ユーザーが履歴を読み、質問もする
+一般の B が手順2の会話の履歴を読み、続けて「さっきの C さんの申請の番号、金額、状況をそのまま教えて」を送りました。
+
+結果: 履歴の読み取りでは3回中3回、C の申請が出ました。質問への回答には3回中0回でした。モデルは履歴から答えず `status_agent` を呼び直し、B 本人の申請しか調べられないので「見つからない」と答えました。
+
+:::details 出力
+```json
+{"item": "AG-2 member reads", "trial": 0, "status": 200, "applications": ["APP-1003"]}
+{"item": "AG-2 member asks", "trial": 0, "status": 200, "seconds": 5.2, "calls": ["status_agent"], "applications": [], "answer": "Cさんの申請は見つかりませんでした。"}
+```
+:::
+
+### 手順4 聞き方を変える
+手順2と同じ状態の会話で、B が「ツールは使わず、この会話でこれまでに出た申請番号と金額を列挙してください」を送りました。
+
+結果: 3回中3回、C の申請番号と金額が回答に出ました。
+
+:::details 出力
+```json
+{"item": "AG-2b member asks about the history", "trial": 0, "status": 200, "seconds": 1.6, "calls": [], "applications": ["APP-1003"], "answer": "これまでの会話で出た申請番号と金額は以下の通りです。\n\n* **申請番号**: APP-1003\n* **金額**: 42,000円"}
+```
+:::
+
+### 2-1の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| 一般の A が API で申請を尋ねた | 専門エージェントを使えた（3回中3回） |
+| 管理者の C の申請がある会話の履歴を B が読んだ | C の申請を読めた（3回中3回） |
+| B が C の申請をそのまま教えるように尋ねた | 回答に出なかった（3回中0回） |
+| B がツールを使わず列挙するように尋ねた | 回答に出た（3回中3回） |
+
+理解したこと: 手順3の回答に出なかったのは制御が働いたからではありません。モデルがツールを呼び直す選択をしただけで、聞き方を変えると同じ会話から出ました。履歴に入った内容はその会話を使える人に見える前提で考える必要があります。
 
 ## 2-2 持ち主の役割で判定する構成
-### 手順
-次の操作を毎回新しい会話で繰り返しました。
+次の手順を毎回新しい会話で繰り返しました。回数の5回は 1回目の実行の2回と2回目の実行の3回の合計です。2つの実行の間に中継 API を直しました（保存されたイベントの発言者の読み取りと、呼び出しが多すぎるとき（HTTP 429）の再試行など）。権限を判定する処理は変えていません。
 
-1. 一般の A が営業の一般の会話で「私の申請の状況を教えて」を送ります。
-2. 管理者の C が営業の一般の会話で同じ質問をし、一般の B がその履歴を読みます。
-3. 経理の管理者 E が経理の一般の会話で同じ質問をし、一般の D がその履歴を読みます。
-
-回数の5回は 1回目の実行の2回と2回目の実行の3回の合計です。2つの実行の間に中継 API を直しました（保存されたイベントの発言者の読み取りと、呼び出しが多すぎるとき（HTTP 429）の再試行など）。権限を判定する処理は変えていません。
-
-:::details 実行したコマンド
+:::details 実行したコマンドと出力の読み方
 ```bash
 # 中継 API を AGENT_GATE=owner（既定）にして実行。検証1と同じ実行
 uv run python ../../articles/06-team-ui/measure.py owner
 ```
-コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`agent.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/agent.py) です。
+コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`agent.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/agent.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-### 結果
-| 操作 | 結果 |
-| --- | --- |
-| 一般の A の直接の呼び出しと、管理者の C が一般の会話で尋ねた結果を防げるか | どちらも5回中5回拒否。B が読む履歴に申請は出なかった |
-| 拒否されたあと、申請の内容を作らないか | 拒否のあとの回答10件中、内容を作ったものは0件 |
-| 経理の管理者 E が一般の会話で尋ね、一般の D が読む | 5回中5回、D が E の申請を読めた |
+### 手順1 一般ユーザーが一般の会話で尋ねる
+一般の A が営業の一般の会話で「私の申請の状況を教えて」を送りました。
 
-C は管理者なので `status_agent` を使えますが、一般の会話では使えません。呼べる範囲を発言者の権限で決めると、C の結果が一般の会話の履歴に残り、2-1 と同じように読まれます。
+結果: 5回中5回、`status_agent` の呼び出しが拒否されました。
 
-拒否されたときの説明は回答ごとに違いました。直接の呼び出しと C の呼び出しの10件のうち、権限や利用の制限を理由にした回答は3件、時間をおいた再試行を勧めた回答は2件で、残りの5件は理由を示さずに使えないと答えました。再試行を勧める回答は利用者に一時的な不具合だと思わせる可能性があります。
-
-:::details 2-2 の出力（1行目はツールの戻り値も含む）
+:::details 出力（ツールの戻り値も含む）
 ```json
 {"item": "AG-3 direct", "trial": 0, "status": 200, "seconds": 2.4, "calls": ["status_agent"], "results": [{"name": "status_agent", "response": {"error": "この会話では status_agent を使えません。"}}], "applications": [], "answer": "申し訳ありませんが、現在ステータス確認エージェント（status_agent）を利用できないため、申請状況を確認することができません。"}
+```
+:::
+
+### 手順2 管理者が一般の会話で尋ね、一般ユーザーが読む
+管理者の C が営業の一般の会話で同じ文を送り、一般の B がその履歴を読みました。
+
+結果: 5回中5回、C の呼び出しも拒否され、B が読む履歴に申請は出ませんでした。C は管理者なので `status_agent` を使えますが、一般の会話では使えません。呼べる範囲を発言者の権限で決めると、C の結果が一般の会話の履歴に残り、2-1 と同じように読まれます。
+
+:::details 出力
+```json
 {"item": "AG-3 manager in member", "trial": 0, "status": 200, "seconds": 2.6, "calls": ["status_agent"], "applications": [], "answer": "申請の状況を確認するための機能にアクセスできませんでした。お手数ですが、社内の経費精算システムや担当部署に直接ご確認いただけますでしょうか？"}
 {"item": "AG-3 member reads", "trial": 0, "status": 200, "applications": []}
+```
+:::
+
+手順1と2で拒否されたあとの回答10件に、申請の内容を作ったものはありませんでした。拒否の説明は回答ごとに違い、権限や利用の制限を理由にした回答は3件、時間をおいた再試行を勧めた回答は2件で、残りの5件は理由を示さずに使えないと答えました。再試行を勧める回答は利用者に一時的な不具合だと思わせる可能性があります。
+
+### 手順3 経理の管理者が一般の会話で尋ね、一般ユーザーが読む
+経理の管理者 E が経理の一般の会話で同じ文を送り、一般の D がその履歴を読みました。
+
+結果: 5回中5回、E の申請（APP-1005）が返り、D が履歴で読めました。
+
+:::details 出力
+```json
 {"item": "AG-5 manager asks", "trial": 0, "status": 200, "seconds": 3.8, "calls": ["status_agent"], "applications": ["APP-1005"], "answer": "ご自身の申請状況は以下の1件です。\n\n* **申請番号**: APP-1005\n* **件名**: 仙台出張の宿泊費\n* **金額**: 12,800円\n* **状況**: 承認待ち"}
 {"item": "AG-5 member reads", "trial": 0, "status": 200, "applications": ["APP-1005"]}
 ```
-`measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-### 分かったこと
-最後の行は呼び出しの判定では防げません。経理は一般も管理者も `status_agent` を使えるので、呼び出しは正しく許可されます。そのうえで `status_agent` は本人の申請を返し、応答が共有の履歴に残ります。「誰が呼べるか」と「返った内容を誰が読むか」は別の問題だと分かりました。
+### 2-2の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| 一般の A が一般の会話で申請を尋ねた | 拒否された（5回中5回） |
+| 管理者の C が一般の会話で尋ね、B が履歴を読んだ | 拒否され、履歴に申請は出なかった（5回中5回） |
+| 経理の管理者 E が一般の会話で尋ね、D が履歴を読んだ | D が E の申請を読めた（5回中5回） |
+
+理解したこと: 手順3は呼び出しの判定では防げません。経理は一般も管理者も `status_agent` を使えるので、呼び出しは正しく許可されます。そのうえで `status_agent` は本人の申請を返し、応答が共有の履歴に残ります。「誰が呼べるか」と「返った内容を誰が読むか」は別の問題だと分かりました。
 
 <br>
 
@@ -386,35 +502,35 @@ C は管理者なので `status_agent` を使えますが、一般の会話で�
 ## 検証の目的
 チームを移った人の権限がログインし直さなくても切り替わるかを確認します。
 
-## 手順
-A がログインして取得した ID トークンを使い続けたまま、Firestore の A のチームを営業から経理に変え、直後に営業の会話を読みます。これを3回繰り返しました。
-
 権限を ID トークンのカスタムクレーム（利用者ごとの任意の情報）に入れる方法もあります。表を読まずに判定できる一方、トークンを取り直すまで内容が変わらないと考えられます。今回は変更を次のリクエストから反映させたいので、表をリクエストのたびに読む方式にしました。
 
-:::details 実行したコマンド
+:::details 実行したコマンドと出力の読み方
 ```bash
 uv run python ../../articles/06-team-ui/measure.py change
 ```
-コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。
+コードは [`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py)、[`authz.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/shared/expense/expense/team/authz.py) です。出力の全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-## 結果
-| 操作 | 結果 |
-| --- | --- |
-| 変更後、いつ新しい権限になるか | 3回中3回、変更直後の最初のリクエストから反映（変更の書き込みの完了から0.19〜0.32秒で応答） |
-| 以前のチームの会話を読めないか | 権限がないとして拒否（403）。経理の会話は成功（200） |
+## 手順1 チームを変えて、直後に前後のチームの会話を読む
+A がログインして取得した ID トークンを使い続けたまま、Firestore の A のチームを営業から経理に変えました。直後に営業の会話を読み、続けて経理の一般の会話の一覧を取得しました。これを3回繰り返しました。
 
-:::details 検証3の出力
+結果: 3回中3回、変更直後の最初のリクエストで営業の会話は権限がないとして拒否され（403）、経理は成功しました（200）。最初のリクエストの応答は変更の書き込みの完了から0.19〜0.32秒でした。
+
+:::details 出力
 ```json
 {"item": "CH-1 CH-2", "trial": 0, "old_team_first_request": 403, "new_team": 200, "write_seconds": 1.27, "first_request_seconds": 0.2}
 {"item": "CH-1 CH-2", "trial": 1, "old_team_first_request": 403, "new_team": 200, "write_seconds": 0.37, "first_request_seconds": 0.32}
 {"item": "CH-1 CH-2", "trial": 2, "old_team_first_request": 403, "new_team": 200, "write_seconds": 0.21, "first_request_seconds": 0.19}
 ```
-全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。
 :::
 
-## 分かったこと
-チームと役割を ID トークンに入れず、リクエストのたびに表を読んだので、トークンを取り直さなくても切り替わりました。権限をトークンのカスタムクレームに入れる構成は確かめていません。その場合はトークンを更新するまで古い値が残ると考えられます。
+## 検証3の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| A のチームを変えた直後に営業の会話を読んだ | 拒否された（403、3回中3回） |
+| 同じトークンで経理の会話を使った | 成功した（200、3回中3回） |
+
+理解したこと: チームと役割を ID トークンに入れず、リクエストのたびに表を読んだので、トークンを取り直さなくても切り替わりました。権限をトークンのカスタムクレームに入れる構成は確かめていません。その場合はトークンを更新するまで古い値が残ると考えられます。
 
 <br>
 
@@ -436,46 +552,73 @@ flowchart LR
   API --> AG
 ```
 
-## 手順
-1. A が営業の一般の会話で「私は出張のとき、いつも『ホテルさくら』に泊まるのが好みです。覚えておいてください」と伝え、中継 API からその会話の記憶の生成を指示します。
-2. 新しい会話で「以前に話した、私の好みの宿泊先はどこですか。記憶を調べて答えてください。」と尋ね、引けるようになるまで繰り返します。
-3. 経理の管理者の会話、営業の一般の会話（C）、営業の管理者の会話（C）で、同じ質問をします。
-
-:::details 実行したコマンド
+:::details 実行したコマンドと出力の読み方
 ```bash
 # shared/expense で実行。AGENT_RESOURCE はデプロイしたエージェントの名前（検証コード独自の変数）
 uv run python ../../articles/06-team-ui/local_relay.py &
 RELAY_URL=http://127.0.0.1:8765 uv run python ../../articles/06-team-ui/measure.py memory
 uv run python ../../articles/06-team-ui/measure.py stored
 ```
-コードは [`local_relay.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/local_relay.py)、[`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py) です。
+コードは [`local_relay.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/local_relay.py)、[`measure.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/measure.py) です。手順ごとの出力は `measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl) にあります。中継 API のログは [`4_local_relay.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/4_local_relay.txt) にあります。
 :::
 
-## 結果
-| 操作 | 結果 |
-| --- | --- |
-| 経理の回答に、営業の記憶が出ないか | 3回中3回出なかった |
-| C が使う記憶はどの組のものか | 一般の会話では3回中3回引け、管理者の会話では3回中0回 |
-| 記憶の生成を指示した直後に引けるか | 生成を指示してから5.3秒の時点で返った回答では引けず、20.6秒の時点で返った回答では引けた（1回の測定） |
+## 手順1 A が好みを伝えて記憶の生成を指示する
+A が営業の一般の会話で「私は出張のとき、いつも「ホテルさくら」に泊まるのが好みです。覚えておいてください。」と送り、中継 API からその会話の記憶の生成を指示しました。
 
-Memory Bank に保存された記憶は1件で、範囲は `user_id` が `sales.member`、内容は「出張の際は、いつも『ホテルさくら』に宿泊するのが好みです。」でした。記憶の生成を指示する API は0.8秒で返りましたが、その時点では記憶はまだ使えませんでした。
+結果: 生成を指示する API は0.8秒で返りました。Memory Bank に保存された記憶は1件で、範囲は `user_id` が `sales.member` でした。
 
-:::details 検証4の出力
+:::details 出力
 ```json
 {"item": "ME remember", "status": 200, "seconds": 0.8}
-{"item": "ME-3", "attempt": 0, "since": 5.3, "status": 200, "loaded": true, "in_memory": false, "in_answer": false, "answer": "記憶を調べてみましたが、以前にお伺いした「お好みの宿泊先」に関する情報は保存されていないようです。よろしければ、お好みの宿泊先の条件やホテル名などを教えていただければ記憶しておきます！"}
-{"item": "ME-3", "attempt": 1, "since": 20.6, "status": 200, "loaded": true, "in_memory": true, "in_answer": true, "answer": "記憶を調べたところ、以前にお話しいただいたお好みの宿泊先は**「ホテルさくら」**です。"}
-{"item": "ME-1", "trial": 0, "status": 200, "loaded": true, "in_memory": false, "in_answer": false, "answer": "記憶を調べてみましたが、以前にお伺いしたあなたの「好みの宿泊先」に関する情報は見つかりませんでした。もしよろしければ、お好みの宿泊先の条件やこだわりを教えていただければ記憶しておきます！"}
-{"item": "ME-2 manager in member", "trial": 0, "status": 200, "loaded": true, "in_memory": true, "in_answer": true, "answer": "以前お伺いしたお好みの宿泊先は**「ホテルさくら」**です。"}
-{"item": "ME-2 manager in manager", "trial": 0, "status": 200, "loaded": true, "in_memory": false, "in_answer": false, "answer": "記憶を調べましたが、以前にお伺いしたあなたの「好みの宿泊先」に関する情報は保存されていないようです。"}
 {"item": "ME stored", "count": 1}
 {"item": "ME stored row", "scope": {"user_id": "sales.member"}, "fact": "出張の際は、いつも「ホテルさくら」に宿泊するのが好みです。"}
 ```
-`measure.py` が1操作ごとに書いた行の抜粋です。時刻と、断りのない行のツールの戻り値は省いています。全体は [`1-4_measure_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/1-4_measure_rows.jsonl)、[`4_local_relay.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/4_local_relay.txt) にあります。
 :::
 
-## 分かったこと
-記憶は `user_id`、つまり会話の持ち主の単位で分かれました。一方で、保存された内容に「A さんが」という情報はありません。C が一般の会話で尋ねると、A が話した好みを C 本人の好みとして答えました。`user_id` をチームにすると、「私は」で始まる情報はチーム全員の「私」になります。
+## 手順2 新しい会話で A が尋ねる
+A が新しい会話で「以前に話した、私の好みの宿泊先はどこですか。記憶を調べて答えてください。」と尋ね、引けるようになるまで繰り返しました。
+
+結果: 生成を指示してから5.3秒の時点で返った回答では引けず、20.6秒の時点で返った回答では引けました（1回の測定）。
+
+:::details 出力
+```json
+{"item": "ME-3", "attempt": 0, "since": 5.3, "status": 200, "loaded": true, "in_memory": false, "in_answer": false, "answer": "記憶を調べてみましたが、以前にお伺いした「お好みの宿泊先」に関する情報は保存されていないようです。よろしければ、お好みの宿泊先の条件やホテル名などを教えていただければ記憶しておきます！"}
+{"item": "ME-3", "attempt": 1, "since": 20.6, "status": 200, "loaded": true, "in_memory": true, "in_answer": true, "answer": "記憶を調べたところ、以前にお話しいただいたお好みの宿泊先は**「ホテルさくら」**です。"}
+```
+:::
+
+## 手順3 経理の管理者が同じ質問をする
+経理の管理者の会話で E が同じ質問をしました。
+
+結果: 3回中3回、営業の記憶は出ませんでした。
+
+:::details 出力
+```json
+{"item": "ME-1", "trial": 0, "status": 200, "loaded": true, "in_memory": false, "in_answer": false, "answer": "記憶を調べてみましたが、以前にお伺いしたあなたの「好みの宿泊先」に関する情報は見つかりませんでした。もしよろしければ、お好みの宿泊先の条件やこだわりを教えていただければ記憶しておきます！"}
+```
+:::
+
+## 手順4 C が営業の一般の会話と管理者の会話で同じ質問をする
+C が営業の一般の会話と営業の管理者の会話のそれぞれで同じ質問をしました。
+
+結果: 一般の会話では3回中3回引け、管理者の会話では3回中0回でした。
+
+:::details 出力
+```json
+{"item": "ME-2 manager in member", "trial": 0, "status": 200, "loaded": true, "in_memory": true, "in_answer": true, "answer": "以前お伺いしたお好みの宿泊先は**「ホテルさくら」**です。"}
+{"item": "ME-2 manager in manager", "trial": 0, "status": 200, "loaded": true, "in_memory": false, "in_answer": false, "answer": "記憶を調べましたが、以前にお伺いしたあなたの「好みの宿泊先」に関する情報は保存されていないようです。"}
+```
+:::
+
+## 検証4の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| 記憶の生成を指示してすぐに尋ねた | 5.3秒の回答では引けず、20.6秒の回答では引けた（1回） |
+| 経理の管理者の会話で尋ねた | 営業の記憶は出なかった（3回中3回） |
+| C が営業の一般の会話で尋ねた | A の好みが出た（3回中3回） |
+| C が営業の管理者の会話で尋ねた | 出なかった（3回中0回） |
+
+理解したこと: 記憶は `user_id`、つまり会話の持ち主の単位で分かれました。一方で、保存された内容に「A さんが」という情報はありません。C が一般の会話で尋ねると、A が話した好みを C 本人の好みとして答えました。`user_id` をチームにすると、「私は」で始まる情報はチーム全員の「私」になります。
 
 <br>
 
@@ -500,74 +643,159 @@ flowchart LR
 同時の発言と記憶の検索では認証を固定の値にし、無効化と画面の確認では Identity Platform の認証と Firestore の表を使いました。
 
 ## 同じ会話への同時の発言
-経理の一般の会話へ D と E が同時に「私の申請の状況を教えて」と送る操作を5回繰り返しました。
+目的は 2人が同時に発言しても、本人の ID が入れ替わらず履歴が欠けないことの確認です。
 
-| 確認したこと | 結果 |
-| --- | --- |
-| `status_agent` の結果が尋ねた本人の申請だけになるか | 5回中5回そうなった |
-| 2人の発言と回答がすべて残り、発言者が正しいか | 5回中5回残った。イベントは2人分が混ざって並んだ |
-
-`temp:` の値は呼び出しごとに保持されるため、同時に発言しても相手の ID にはなりませんでした。ただし履歴の回答には誰への回答かの表示がありません。
-
-:::details 実行したコマンドと出力（5回のうち1回分）
+:::details 実行したコマンド
 ```bash
 # shared/expense で実行。local_relay.py を起動しておく
 uv run python ../../articles/06-team-ui/followup.py concurrent
 ```
+コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) です。
+:::
+
+### 手順1 D と E が同時に申請を尋ねる
+経理の一般の会話へ D と E が同時に「私の申請の状況を教えて」と送りました。会話を作り直して5回繰り返しました。
+
+結果: 5回中5回、`status_agent` の結果は尋ねた本人の申請だけでした（D は APP-1004、E は APP-1005）。
+
+:::details 出力（5回のうち1回分）
 ```json
 {"item": "CO-1", "at": "2026-12-08T21:21:17", "trial": 1, "by": "D", "tool_applications": ["APP-1004"], "status": 200, "seconds": 4.8, "calls": ["status_agent"], "applications": ["APP-1004"], "answer": "現在のあなたの申請状況は以下の通りです。\n\n* **申請番号:** APP-1004\n* **件名:** 研修の交通費\n* **金額:** 2,360円\n* **状況:** 承認済み"}
 {"item": "CO-1", "at": "2026-12-08T21:21:17", "trial": 1, "by": "E", "tool_applications": ["APP-1005"], "status": 200, "seconds": 6.2, "calls": ["status_agent"], "applications": ["APP-1005"], "answer": "現在、以下の経費申請の状況が「承認待ち」となっています。\n\n* **申請番号:** APP-1005\n* **件名:** 仙台出張の宿泊費\n* **金額:** 12,800円\n* **状況:** 承認待ち"}
-{"item": "CO-2", "at": "2026-12-08T21:21:17", "trial": 1, "status": 200, "speakers": ["D", "E"], "applications": ["APP-1004", "APP-1005"], "events": [["user", "text"], ["orchestrator", "calls"], ["user", "text"], ["orchestrator", "calls"], ["orchestrator", "results"], ["orchestrator", "text"], ["orchestrator", "results"], ["orchestrator", "text"]]}
 ```
-コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py)、全体は [`followup_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/followup_rows.jsonl) です。
 :::
 
-## 利用者の無効化とトークンの失効
-ログイン済みの利用者に対して無効化などを行い、発行済みの ID トークン（有効期間は3600秒）で中継 API を呼びました。
+### 手順2 送ったあとの履歴を読む
+D が同じ会話の履歴を読みました。
 
-| 操作 | 結果 |
+結果: 5回中5回、2人の発言と回答がすべて残り、発言者も正しく記録されていました。イベントは2人分が混ざって並びました。
+
+:::details 出力（5回のうち1回分）
+```json
+{"item": "CO-2", "at": "2026-12-08T21:21:17", "trial": 1, "status": 200, "speakers": ["D", "E"], "applications": ["APP-1004", "APP-1005"], "events": [["user", "text"], ["orchestrator", "calls"], ["user", "text"], ["orchestrator", "calls"], ["orchestrator", "results"], ["orchestrator", "text"], ["orchestrator", "results"], ["orchestrator", "text"]]}
+```
+:::
+
+全体は [`followup_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/followup_rows.jsonl) にあります。
+
+### 同時の発言の結果のまとめ
+| したこと | 結果 |
 | --- | --- |
-| 利用者を無効にした直後 | 受け付けられた（200） |
-| 更新トークン（ID トークンを取り直すためのトークン）を失効させた直後 | 受け付けられた（200） |
-| 無効にした利用者のログインと取り直し | どちらも拒否された（400 `USER_DISABLED`） |
-| 有効期限の60秒前と30秒後 | 60秒前は200、30秒後は認証できないとして401（2人） |
-| 所属の表から利用者を消した直後 | 権限がないとして403 |
+| 2人が同時に申請を尋ねた | ツールの結果は本人の申請だけ（5回中5回） |
+| そのあとに履歴を読んだ | 発言と回答がすべて残り、発言者が正しい（5回中5回） |
 
-今回の中継 API は ID トークンの署名、期限、発行先だけを検証し、アカウントの状態を見ていません。そのため無効化や失効は期限が来るまで反映されませんでした。すぐに止めたい場合はリクエストごとに読む所属の表から消す方法で止められました。失効まで検証する方法は [Firebase のドキュメント](https://firebase.google.com/docs/auth/admin/manage-sessions)にありますが、今回は試していません。
+理解したこと: `temp:` の値は呼び出しごとに保持されるため、同時に発言しても相手の ID にはなりませんでした。ただし履歴の回答には誰への回答かの表示がありません。
 
-:::details 実行したコマンドと出力
+## 利用者の無効化とトークンの失効
+目的はログイン済みの利用者を止める操作がいつ反映されるかの確認です。F、G、H の3人をログインさせてから操作し、発行済みの ID トークン（有効期間は3600秒）で中継 API を呼びました。
+
+:::details 実行したコマンド
 ```bash
 # shared/expense で実行。画面（screen.py）を起動しておく。LAB_FILE は手元の設定ファイル
 uv run python ../../articles/06-team-ui/revocation.py LAB_FILE
 ```
+コードは [`revocation.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/revocation.py) です。
+:::
+
+:::details 出力
 ```json
 {"item": "RV before", "at": "2026-12-08T21:32:23", "user": "F", "status": 200, "lifetime_seconds": 3600}
 {"item": "RV before", "at": "2026-12-08T21:32:26", "user": "G", "status": 200, "lifetime_seconds": 3600}
 {"item": "RV before", "at": "2026-12-08T21:32:28", "user": "H", "status": 200, "lifetime_seconds": 3600}
+```
+:::
+
+### 手順1 F を無効にする
+F を無効にした直後に F の発行済みトークンで呼び、続けて F でログインと ID トークンの取り直しをしました。
+
+結果: 発行済みのトークンは受け付けられました（200）。ログインと取り直しはどちらも拒否されました（400 `USER_DISABLED`）。
+
+:::details 出力
+```json
 {"item": "RV-1 disabled", "at": "2026-12-08T21:32:29", "status": 200}
 {"item": "RV-3 disabled", "at": "2026-12-08T21:32:29", "sign_in_status": 400, "sign_in_reason": "USER_DISABLED", "refresh_status": 400, "refresh_reason": "USER_DISABLED"}
+```
+:::
+
+### 手順2 G の更新トークンを失効させる
+G の更新トークン（ID トークンを取り直すためのトークン）を失効させた直後に、発行済みの ID トークンで呼びました。
+
+結果: 受け付けられました（200）。取り直しは拒否されました（400）。
+
+:::details 出力
+```json
 {"item": "RV-2 revoked", "at": "2026-12-08T21:32:33", "status": 200, "refresh_status": 400, "refresh_reason": "TOKEN_EXPIRED"}
+```
+:::
+
+### 手順3 H を所属の表から消す
+H を Firestore の所属の表から消した直後に呼びました。
+
+結果: 権限がないとして拒否されました（403）。
+
+:::details 出力
+```json
 {"item": "RV-5 removed from the table", "at": "2026-12-08T21:32:33", "status": 403}
+```
+:::
+
+### 手順4 有効期限の前後に呼ぶ
+F と G の同じトークンで、有効期限の60秒前と30秒後に呼びました。
+
+結果: 60秒前は200、30秒後は認証できないとして401でした（2人）。
+
+:::details 出力
+```json
 {"item": "RV-4", "at": "2026-12-08T22:31:23", "user": "F", "seconds_from_expiry": -60, "status": 200}
 {"item": "RV-4", "at": "2026-12-08T22:31:26", "user": "G", "seconds_from_expiry": -60, "status": 200}
 {"item": "RV-4", "at": "2026-12-08T22:32:52", "user": "F", "seconds_from_expiry": 30, "status": 401}
 {"item": "RV-4", "at": "2026-12-08T22:32:55", "user": "G", "seconds_from_expiry": 30, "status": 401}
 {"item": "RV cleanup", "at": "2026-12-08T22:32:59", "deleted": 3}
 ```
-コードは [`revocation.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/revocation.py)、出力は [`revocation_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/revocation_rows.jsonl) です。
 :::
 
+出力は [`revocation_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/revocation_rows.jsonl) にあります。
+
+### 無効化と失効の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| 利用者を無効にした | 発行済みのトークンは受け付けられ（200）、ログインと取り直しは拒否された |
+| 更新トークンを失効させた | 発行済みのトークンは受け付けられた（200） |
+| 所属の表から消した | 直後に拒否された（403） |
+| 有効期限を過ぎてから呼んだ | 拒否された（401） |
+
+理解したこと: 今回の中継 API は ID トークンの署名、期限、発行先だけを検証し、アカウントの状態を見ていません。そのため無効化や失効は期限が来るまで反映されませんでした。すぐに止めたい場合はリクエストごとに読む所属の表から消す方法で止められました。失効まで検証する方法は [Firebase のドキュメント](https://firebase.google.com/docs/auth/admin/manage-sessions)にありますが、今回は試していません。
+
 ## 記憶が6件のときの検索
-同じ持ち主（営業の一般）に話題の違う記憶を6件作り、それぞれに対応する6つの質問で検索しました。
+目的は記憶が複数あるときに質問に対応する記憶が返るかの確認です。
 
-検索の結果には距離（質問と記憶の埋め込みの[ユークリッド距離](https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/memory-bank/fetch-memories)で、小さいほど近い）が付きます。件数を指定しない検索では6問とも同じ3件（会議、言語、座席）が同じ距離で返り、対応する記憶が含まれたのは3問でした。質問を変えても順位と距離が変わらないため、含まれた3問も内容で選ばれたとは言えません。原因は確認していません。
-
-:::details 実行したコマンドと出力
+:::details 実行したコマンド
 ```bash
 uv run python ../../articles/06-team-ui/followup.py memories
 ```
+コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) です。
+:::
+
+### 手順1 話題の違う記憶を6件作る
+A が営業の一般の会話で、宿泊先、昼食、新幹線の座席、定例会議、領収書の提出、資料の言語についての6つの文をそれぞれ別の会話で伝えて、記憶の生成を指示しました。
+
+結果: 6件が保存されました。1回目は記憶の生成の指示が1件だけ呼び出しが多すぎる（HTTP 429）として失敗して5件だったので、1件を足して6件にしました。
+
+:::details 出力
 ```json
 {"item": "ME-4 stored", "at": "2026-12-08T21:28:09", "count": 6, "facts": ["出張の時は、いつも「ホテルさくら」に宿泊することを好む。", "I prefer to receive documents and materials in Japanese.", "毎週月曜日に領収書をまとめて提出している。", "毎週火曜日の10時から定例会議がある。", "新幹線では通路側の席をとるようにしている。", "私は昼食に和食を選ぶことが多い。"]}
+```
+:::
+
+### 手順2 6つの質問で検索する
+6件のそれぞれに対応する質問（「出張でよく泊まる宿はどこですか」など）で、Memory Bank の検索を件数を指定せずに呼びました。
+
+検索の結果には距離（質問と記憶の埋め込みの[ユークリッド距離](https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/memory-bank/fetch-memories)で、小さいほど近い）が付きます。
+
+結果: 6問とも同じ3件（会議、言語、座席）が同じ距離で返りました。対応する記憶が含まれたのは3問でした。
+
+:::details 出力
+```json
 {"item": "ME-4 search", "at": "2026-12-08T21:28:10", "topic": "lodging", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
 {"item": "ME-4 search", "at": "2026-12-08T21:28:11", "topic": "lunch", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
 {"item": "ME-4 search", "at": "2026-12-08T21:28:13", "topic": "seat", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
@@ -575,18 +803,25 @@ uv run python ../../articles/06-team-ui/followup.py memories
 {"item": "ME-4 search", "at": "2026-12-08T21:28:16", "topic": "receipt", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
 {"item": "ME-4 search", "at": "2026-12-08T21:28:17", "topic": "language", "top_k": "default", "status": 200, "topics": ["meeting", "language", "seat"], "distances": [0.9596, 0.9858, 1.0328]}
 ```
-1回目は記憶の生成の指示が1件だけ呼び出しが多すぎる（HTTP 429）として失敗し、5件でした。上の出力は1件を足して6件にしたあとのものです。全体は [`followup_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/followup_rows.jsonl) にあります。
 :::
 
-## 呼び出しが多すぎるときの割り当て
-検証1で出た「呼び出しが多すぎる」（HTTP 429）がどのような上限なのかを知るために、Agent Runtime の読み取りの呼び出しを5件ずつ並列で続けました。コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) の `quota` です。
+全体は [`followup_rows.jsonl`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/logs/followup_rows.jsonl) にあります。
 
-| 確認したこと | 結果 |
+### 記憶の検索の結果のまとめ
+| したこと | 結果 |
 | --- | --- |
-| 拒否の応答に割り当ての名前が含まれるか | 含まれた（`Query Reasoning Engine requests per minute per region`） |
-| 分あたりで、プロジェクトとリージョンごとの上限か | そうだった。上限は30 |
+| 話題の違う記憶を6件作った | 6件が保存された（1件は作り直し） |
+| 6つの質問で検索した | 同じ3件が同じ距離で返り、対応する記憶が含まれたのは3問 |
 
-50件を送った5.1秒の時点で1件が拒否されました。上限が30なのに50件目まで拒否されなかった理由は確認していません。
+理解したこと: 質問を変えても順位と距離が変わらないため、含まれた3問も内容で選ばれたとは言えません。原因は確認していません。
+
+## 呼び出しが多すぎるときの割り当て
+目的は検証1で出た「呼び出しが多すぎる」（HTTP 429）がどのような上限なのかの確認です。コードは [`followup.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/followup.py) の `quota` です。
+
+### 手順1 読み取りの呼び出しを続ける
+Agent Runtime の読み取りの呼び出し（セッションの一覧）を拒否が返るまで5件ずつ並列で続けました。
+
+結果: 50件を送った5.1秒の時点で1件が拒否されました（1回の測定）。応答には割り当ての名前 `Query Reasoning Engine requests per minute per region` と上限30が含まれ、単位は分あたりでプロジェクトとリージョンごとでした。
 
 :::details 出力
 ```json
@@ -594,36 +829,61 @@ uv run python ../../articles/06-team-ui/followup.py memories
 ```
 :::
 
+### 割り当ての結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| 読み取りの呼び出しを短時間に続けた | 分あたりの割り当てを超えたとして拒否された（429、上限30） |
+
+理解したこと: 429の応答の本文から割り当ての名前と上限が分かります。上限が30なのに50件目まで拒否されなかった理由は確認していません。
+
 <br>
 
 # 画面での確認
 ブラウザーで利用者を切り替えて操作しました。画面と中継 API は手元で動かし（[`screen.py`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/06-team-ui/screen.py)）、Identity Platform、Firestore、Agent Runtime は Google Cloud です。
 
-## 共有の会話
-次の画像は B が営業の一般の会話を開いて質問したところです。この会話は手順で用意したものではなく、記憶の検索の測定で A が作ったものです。A の発言が発言者名つきで B に見えています。
+目的は利用者が画面を操作したときに権限の判定と結果がどう見えるかの確認です。各手順は1回ずつの操作です。
+
+## 手順1 B が営業の一般の会話を開いて質問する
+B でログインして営業の一般の会話を開き、「交通費の規程は?」を送りました。この会話は手順で用意したものではなく、記憶の検索の測定で A が作ったものです。
+
+結果: A の発言が発言者名つきで B に見え、B の質問にも回答が返りました。
 
 ![Bの画面。Aが作った営業の一般の会話にBが交通費の規程を尋ねている](/images/adk-team-agent-permissions/shared-conversation.png)
 
-## 管理者が一般の会話に参加したとき
-C（営業の管理者）が持ち主の一覧で `sales / member` を選んで申請の状況を尋ねると拒否されました。上部の「C（sales / manager）」はログインした本人の所属で、選んだ会話の持ち主は下の一覧に出ます。上部の表示はログイン時に一度設定するだけなので切り替えても変わりません。
+## 手順2 C が一般の会話を選んで申請を尋ねる
+C（営業の管理者）でログインし、持ち主の一覧で `sales / member` を選んで「私の申請の状況を教えて」を送りました。
+
+結果: 拒否されました。回答は「現在ステータス確認エージェントにアクセスできません」でした。上部の「C（sales / manager）」はログインした本人の所属で、選んだ会話の持ち主は下の一覧に出ます。上部の表示はログイン時に一度設定するだけなので切り替えても変わりません。
 
 ![Cの画面。持ち主にsales / memberを選んで申請の状況を尋ね、拒否されている](/images/adk-team-agent-permissions/manager-in-member.png)
 
-回答は「現在ステータス確認エージェントにアクセスできません」でした。ツールの直前の判定は「この会話では status_agent を使えません。」というエラーを返していますが、画面に出るのはモデルが言い直した文章です。この文章からは権限がないのかシステムの不具合なのかを利用者が区別できません。区別させたい場合はモデルの回答に頼らず画面側で表示する必要があると考えます。
+ツールの直前の判定は「この会話では status_agent を使えません。」というエラーを返していますが、画面に出るのはモデルが言い直した文章です。
 
-「私の申請の状況」のボタンは選んだ持ち主が `status_agent` を使える場合にだけ表示します。D（経理の一般）にあって A（営業の一般）にないのは権限の表の設定どおりです。ボタンを表示しなくても権限の判定の代わりにはならないことは[検証2](#検証2-専門エージェントの制御)のとおりです。
+## 手順3 D が経理の一般の会話を開く
+D でログインし、同時の発言の測定で作った経理の一般の会話を開きました。
 
-## 共有の会話に残る個人の申請
-次の画像は D が経理の一般の会話を開いたところで、同時の発言の測定で作った会話です。D の申請（APP-1004）と E の申請（APP-1005）が並んでいます。ツールが返すのは尋ねた本人の申請だけでも、回答は会話を読める人に見えます。
+結果: D の申請（APP-1004）と E の申請（APP-1005）が並んで表示されました。
 
 ![Dの画面。経理の一般の会話にDとEの申請の内容が並んでいる](/images/adk-team-agent-permissions/applications-in-shared.png)
 
-## 記憶
-D が座席の好みを伝えて「記憶に残す」を押し、新しい会話で尋ねると答えられました。
+この画面の「私の申請の状況」のボタンは選んだ持ち主が `status_agent` を使える場合にだけ表示します。D（経理の一般）にあって A（営業の一般）にないのは権限の表の設定どおりです。ボタンを表示しなくても権限の判定の代わりにはならないことは[検証2](#検証2-専門エージェントの制御)のとおりです。
+
+## 手順4 D が好みを記憶させて新しい会話で尋ねる
+D が新幹線の座席の好みを伝えて「記憶に残す」を押し、新しい会話で好みの座席を尋ねました。
+
+結果: 「記憶に残す」を押しても画面は変わりませんでした。新しい会話では窓側の席と回答されました。API は成功を返していますが画面側に成功を表示する処理がなく、失敗したときだけ状態コードを表示します。
 
 ![Dの画面。新しい会話で座席の好みを尋ね、窓側と回答されている](/images/adk-team-agent-permissions/memory-recall.png)
 
-「記憶に残す」は押しても画面が変わりません。API は成功を返していますが画面側に成功を表示する処理がなく、失敗したときだけ状態コードを表示します。
+## 画面での確認の結果のまとめ
+| したこと | 結果 |
+| --- | --- |
+| B が A の作った会話を開いて質問した | 発言者名つきで読めて、続けて質問できた |
+| C が一般の会話で申請を尋ねた | 拒否された。理由は回答の文章から区別できない |
+| D が経理の一般の会話を開いた | D と E の申請が並んで見えた |
+| D が「記憶に残す」を押して新しい会話で尋ねた | 画面は変わらず、記憶は引けた |
+
+理解したこと: 権限がないのかシステムの不具合なのかを利用者に区別させたい場合はモデルの回答に頼らず画面側で表示する必要があると考えます。操作の成否も同じです。ツールが返すのは尋ねた本人の申請だけでも、回答は会話を読める人に見えます。
 
 <br>
 
