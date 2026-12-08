@@ -44,7 +44,7 @@ Cloud Storage のイベントによる取り込みは元の文書を Cloud Stora
 | 1 | [状態の置き場所](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-01-base-and-state) | 再起動や再デプロイのあとに、会話履歴と記憶が残るか |
 | 2 | [専門エージェントの分割単位](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-02-split-unit) | 専門エージェントを同じプロセスで呼ぶ場合と、別のプロセスにして呼ぶ場合の違い |
 | 3 | [障害注入](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-03-fault-injection) | 部品に障害を起こしたとき、どのユースケースがどう壊れるか |
-| 4 | 権限の分離とトレース | 権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡 |
+| 4 | [権限の分離とトレース](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-04-permissions-tracing) | 権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡 |
 | 5（本記事） | RAG と元の文書の更新 | 検索が外れたり古い版を引いたりしたときの応答と、元の文書を更新したときの反映 |
 
 <br>

@@ -3,7 +3,8 @@ title: "ADKのマルチエージェントの権限分離とトレースについ
 emoji: "🔐"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "iam", "cloudtrace", "ai"]
-published: false
+published: true
+publication_name: "ariseanalytics"
 ---
 # はじめに
 Agent Development Kit（ADK）は Google が提供するエージェント開発のフレームワークです。ADK でマルチエージェントを作って学ぶ中で、業務で使うときに欠かせない、権限をエージェントごとに分ける方法と、1つの問い合わせが複数のエージェントを通る様子の追跡を実際に検証して確認しました。
