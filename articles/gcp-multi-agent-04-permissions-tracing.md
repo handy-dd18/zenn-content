@@ -13,13 +13,12 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 
 また、問い合わせが複数のエージェントを通ると、失敗や遅れがどのエージェントで起きたのかをエージェントごとのログだけでは追いにくくなります。1つの問い合わせを1本のトレースで追えれば、通った順序と各エージェントの処理時間を 1か所で確認できます。
 
-そこで、次の3点を確認しました。
+そこで、次の2点を確認しました。
 
 - エージェントごとにサービスアカウント（SA）を分け、用途ごとに分けたロールを付けられるか。ロールを外したとき、呼び出し側にどう見えるか
 - 1つの問い合わせが複数のエージェントを通るとき、1本のトレースで追えるか
-- Agent Gateway（エージェントの通信を経由させて統制する Google Cloud の機能）がこの検証に使ったプロジェクトで使えるか
 
-SA、ロール、トレース、Agent Gateway といった用語は[前提知識](#前提知識)で説明しています。
+SA、ロール、トレースといった用語は[前提知識](#前提知識)で説明しています。
 
 ## 検証した対象と選んだ理由
 権限は Google Cloud の IAM（アクセス権を管理する仕組み）で、エージェントの実行環境である Agent Runtime に付けた SA のロールを対象にしました。トレースは ADK が標準で対応している OpenTelemetry（トレースを出力するための共通の仕組み）と Google Cloud の Cloud Trace を対象にしました。まず費用がかからない手元で動きを確かめ、そのあと Google Cloud で確かめています。次の4つの検証に分けました。
@@ -32,8 +31,6 @@ SA、ロール、トレース、Agent Gateway といった用語は[前提知識
 | 検証4 | Google Cloud | 3台を Agent Runtime に出し、ロールを外すと利用者への応答がどうなるか。本物の LLM ではどんな返事になるか。トレースは1本につながるか |
 
 検証2と検証3は1台のエージェントを権限とトレースの確認だけに使います。orchestrator が専門エージェントを呼ぶ構成は検証4で確認します。1台で先に確認するのは 3台を作る前に、権限とトレースの基本的な挙動を少ない資源で確かめるためです。
-
-Agent Gateway はドキュメントと `gcloud` で、使えるかどうかを確認しました（[Agent Gateway が使えるかの確認](#agent-gateway-が使えるかの確認)）。
 
 全体の構成は次のとおりです。
 
@@ -80,7 +77,7 @@ flowchart LR
 検証して確認した結果と理解したことをまとめます。
 
 :::message
-SA、ロール、カスタムロール、スパン、トレース、Agent Gateway などの用語は[前提知識](#前提知識)で説明しています。
+SA、ロール、カスタムロール、スパン、トレースなどの用語は[前提知識](#前提知識)で説明しています。
 :::
 
 ## 検証で何が起きたか
@@ -99,7 +96,6 @@ SA、ロール、カスタムロール、スパン、トレース、Agent Gatewa
 | 検証4（Google Cloud） | 同じ条件で本物の LLM（Gemini 3.5 Flash-Lite） | 9回すべて成功の応答で完了扱い。返事は情報を取得できなかったことを伝える返事 |
 | 検証4（Google Cloud） | 3台のトレース（環境変数でテレメトリを有効にしただけ） | 3台ともトレースが出る。エージェントごとに別のトレースで、複数のエージェントにまたがるものは0本 |
 | 検証4（Google Cloud） | httpx の計装のパッケージを足す | orchestrator と専門エージェントにまたがる1本のトレースになる（UC-3 は3台、249スパン） |
-| Agent Gateway | ドキュメントと `gcloud` | ドキュメントでは2026年6月22日に一般提供（GA）。Network Services API を有効にすると、ゲートウェイの一覧は取得できる（0件）。コンソールの一覧も空。作成と通信は未確認（[詳細](#agent-gateway-が使えるかの確認)） |
 
 表の補足は次のとおりです。
 
@@ -165,7 +161,6 @@ ADK は LLM を使って問い合わせに答えるエージェントを Python 
 | `traceparent` | トレースの識別子を HTTP ヘッダーで次のプロセスへ渡すための標準的な形式 |
 | Cloud Trace | Google Cloud のトレースの保存と表示のサービス。Agent Runtime のエージェントは有効にすると、ここにスパンを出力する |
 | `invoke_workflow`、`invoke_agent`、`execute_tool`、`generate_content` | ADK が出すスパンの名前。順に、実行全体、エージェントの実行、ツールの呼び出し、モデルの呼び出し |
-| Agent Gateway | Google Cloud のドキュメントではエージェントの通信を経由させて統制する機能とされている。この記事では使えるかどうかだけを確認した |
 
 <br>
 
@@ -183,7 +178,6 @@ ADK は LLM を使って問い合わせに答えるエージェントを Python 
 | ロールを外したときの失敗の仕方 | Google Cloud | 検証2、検証4 |
 | Agent Runtime からトレースが出る条件 | Google Cloud | 検証3、検証4 |
 | Cloud Trace のコンソール画面での見え方 | Google Cloud | 検証3、検証4（一部のトレースだけ） |
-| Agent Gateway の一覧の取得 | Google Cloud | `gcloud` とコンソール画面で確認（作成は未確認） |
 | セッションと記憶の操作に必要な権限 | Google Cloud | 検証2（API を直接呼んで確認） |
 
 :::details 作成した Google Cloud のリソース
@@ -962,46 +956,11 @@ Agent Runtime の3台は環境変数でテレメトリを有効にするだけ�
 
 <br>
 
-# Agent Gateway が使えるかの確認
-## 目的
-この検証に使ったプロジェクトで Agent Gateway が使えるかをゲートウェイを作らずに確認します。
-
-## 手順
-2026年12月8日に Network Services API（`networkservices.googleapis.com`）を有効にし、`gcloud network-services agent-gateways list` を `us-central1` と `global` で実行しました。あわせて、コンソールの「ゲートウェイ」の画面を開き、ドキュメントで必要な API と料金を調べました。
-
-## 結果
-- 一覧は取得でき、0件でした。有効化のとき、`edgecache.googleapis.com` も有効になりました。
-- コンソールの画面は表示され、一覧は空でした。列は名前、管理対象アクセスパス、場所、作成日で、「ゲートウェイを追加」のリンクがあります。「プラットフォームのすべての機能にアクセスするには、API を有効化してください。」という表示も出ていました。どの API を指すかは確認していません。有効化と追加の操作はしていません。
-- [設定のドキュメント](https://docs.cloud.google.com/gemini-enterprise-agent-platform/govern/gateways/set-up-agent-gateway)が最低限必要とする API は `compute`、`networksecurity`、`networkservices`、`iam`、`iap`、`agentregistry` の6つです。このプロジェクトでは `compute`、`networksecurity`、`iap`、`agentregistry` が有効ではありません。
-- [料金ページ](https://cloud.google.com/products/gemini-enterprise-agent-platform/pricing)によると、Agent-to-Anywhere（エージェントから外への通信）では処理した API 呼び出しか認可のリクエスト15,000件が Agent Compute の1 vCPU 時間（0.085ドル）に相当します。通信のないゲートウェイや、ほかの方式の料金はこのページの Agent Gateway の記述からは確認できませんでした。
-
-:::details 実際の出力（一覧の取得と、必要な API の状態）
-コンソールの画面は目視で確認し、出力は保存していません。全体は [`5_agent_gateway.txt`](https://github.com/handy-dd18/gcp-multi-agent-lab/blob/main/articles/04-permissions-tracing/logs/5_agent_gateway.txt) にあります。
-
-```text
-== us-central1
-Listed 0 items.
-== global
-Listed 0 items.
-compute: not enabled
-networksecurity: not enabled
-networkservices: enabled
-iam: enabled
-iap: not enabled
-agentregistry: not enabled
-```
-:::
-
-## 分かったこと
-一覧の取得は Network Services API だけで行えました。ゲートウェイの作成にはほかの API の有効化が必要になります。作成と通信は確認していません。測定前の想定は「このプロジェクトでは作成できない」でしたが、作成していないので当否は判定していません。
-
-<br>
-
 # まとめ
 ## 想定と結果の件数
 各検証の「検証前の想定と結果」の表は合わせて24件です。このうち1件（外してから最初の失敗までの時間）は測れず、1件（`roles/aiplatform.user` で他のエージェントを呼べるか）は呼び出しではなく権限の定義で確認しました。残る22件を測定し、外れは1件（テレメトリを指定しないでデプロイした場合）でした。
 
-表の件数には測定の前に書き直した想定（[4-2](#4-2-orchestrator-のロールを外したときの応答) の、利用者にエラーが返るという想定）と、判定していない Agent Gateway の想定を含めていません。
+表の件数には測定の前に書き直した想定（[4-2](#4-2-orchestrator-のロールを外したときの応答) の、利用者にエラーが返るという想定）を含めていません。
 
 ## 自分の理解
 - 既定のロールの `roles/aiplatform.user` はモデルを呼ぶ権限と別のエージェントを呼ぶ権限をまとめて持っています。専門エージェントの SA にそのまま付けると、他のエージェントを呼べてしまうので、権限をエージェントごとに分けるにはカスタムロールに分ける必要があります。
@@ -1036,7 +995,6 @@ agentregistry: not enabled
 | 項目 | 確認していない理由 |
 | --- | --- |
 | Trace エクスプローラで見た、3台が1本になったトレースの階層全体 | 画面では一部の範囲だけを見た。つながり方は API の値で確認した |
-| Agent Gateway を作成して通信を通せるか | ドキュメントでは[2026年6月22日に GA](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)。一覧の取得までを確認した。必要な API のうち4つを有効にしておらず、ゲートウェイは作っていない。コンソール画面は一覧の表示までを確認した |
 | 専門エージェントの SA で別のエージェントを呼ぶと拒否されるか、orchestrator 以外のどの ID が呼べるか | 確かめたのは orchestrator の SA からロールを外す場合だけ |
 | ADK を動かしたときに `state_user` の8権限で足りるか | API を直接呼んで確認した。エージェントからの利用では確認していない |
 | ほかのモデルや多くの回数で、呼び出しが拒否されたときの返事がどうなるか | Gemini 3.5 Flash-Lite で9回だけ確認した |
@@ -1052,6 +1010,3 @@ agentregistry: not enabled
 
 # 参考リンク
 - [Access change propagation（IAM の変更の反映）](https://docs.cloud.google.com/iam/docs/access-change-propagation)
-- [Set up Agent Gateway](https://docs.cloud.google.com/gemini-enterprise-agent-platform/govern/gateways/set-up-agent-gateway)
-- [Gemini Enterprise Agent Platform のリリースノート](https://docs.cloud.google.com/gemini-enterprise-agent-platform/release-notes)
-- [Gemini Enterprise Agent Platform の料金](https://cloud.google.com/products/gemini-enterprise-agent-platform/pricing)
