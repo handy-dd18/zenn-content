@@ -14,29 +14,29 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 ## 検証の背景と目的
 個人の端末で Claude Desktop などから MCP を使う場合は、認証情報を自分の端末に置けば足り、共有の問題は起きません。
 
-複数のユーザーで共有するエージェントでは、エージェントと MCP サーバーがユーザーとデータの間に入ります。ユーザーの登録情報が複数のサービスに分かれている場合、エージェントや MCP サーバーに全ユーザーのデータを読める権限を持たせれば実装は簡単です。ただしその場合、エージェントの不具合がそのまま他のユーザーのデータの漏えいにつながります。
+複数のユーザーで共有するエージェントではエージェントと MCP サーバーがユーザーとデータの間に入ります。ユーザーの登録情報が複数のサービスに分かれている場合、エージェントや MCP サーバーに全ユーザーのデータを読める権限を持たせれば実装は簡単です。ただしその場合、エージェントの不具合がそのまま他のユーザーのデータの漏えいにつながります。
 
 そのため、MCP の先のデータへのアクセスをユーザーごとに絞るには、ひと工夫が要ります。
 
-この記事の問いは、**共有のエージェントで MCP の先のデータをログインしたユーザー本人の分だけに絞るにはどうするか**、です。エージェントと MCP サーバーには全ユーザーを読む権限を持たせず、ユーザーのトークンを下流まで引き継ぐ構成を作り、次の3点を確認しました。
+この記事の問いは**共有のエージェントで MCP の先のデータをログインしたユーザー本人の分だけに絞るにはどうするか**、です。エージェントと MCP サーバーには全ユーザーを読む権限を持たせず、ユーザーのトークンを下流まで引き継ぐ構成を作り、次の3点を確認しました。
 
 - ユーザーのトークンは MCP サーバーの先のサービスまで届くか。複数のユーザーを同時に流しても混ざらないか
 - サービスに渡すトークンの使える先と時間を絞れるか
 - エージェント自身の権限で、ユーザーのトークンなしに届いてしまう範囲はどこか
 
-サービスに渡すトークンは、次の2つの方式を比べました。
+サービスに渡すトークンは次の2つの方式を比べました。
 
 - 使い回し: ユーザーがログインして得た ID トークンを、MCP サーバーがそのままサービスに送る
 - 専用トークンの発行: MCP サーバーが ID トークンをトークン発行サービスに送り、1つのサービス専用で60秒だけ使えるトークンを新しく作ってもらい、それをサービスに送る
 
-MCP の仕様では、使い回しにあたる「受け取ったトークンをそのまま下流に渡すこと（パススルー）」が禁止されています。この記事では、使い回しを比較の基準として試しました。ユーザーごとに同意を得て取る OAuth（3-legged）は試していません。
+MCP の仕様では使い回しにあたる「受け取ったトークンをそのまま下流に渡すこと（パススルー）」が禁止されています。この記事では使い回しを比較の基準として試しました。ユーザーごとに同意を得て取る OAuth（3-legged）は試していません。
 
-認証や認可になじみがない場合は、先に[認証と認可の基礎](#認証と認可の基礎)を読んでください。ID トークンやクレーム、`aud` などの用語を、例えと図で説明しています。MCP の仕様で決められた認可の形とこの記事の構成の違いは[MCP の標準の認可との関係](#mcp-の標準の認可との関係)にまとめました。
+認証や認可になじみがない場合は、先に[認証と認可の基礎](#認証と認可の基礎)を読んでください。ID トークンやクレーム、`aud` などの用語を例えと図で説明しています。MCP の仕様で決められた認可の形とこの記事の構成の違いは[MCP の標準の認可との関係](#mcp-の標準の認可との関係)にまとめました。
 
 ## 検証した対象と選んだ理由
 ユーザーの認証には Identity Platform を使いました。Google Cloud のサービスで、メールアドレスとパスワードのログインを用意できます。
 
-エージェントは Agent Runtime、MCP サーバーとサービスは Cloud Run で動かしています。エージェントから MCP への通信の制御は、Cloud Run の IAM と Agent Gateway の2つを試しました。
+エージェントは Agent Runtime、MCP サーバーとサービスは Cloud Run で動かしています。エージェントから MCP への通信の制御は Cloud Run の IAM と Agent Gateway の2つを試しました。
 
 | 検証 | 場所 | 調べること |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ flowchart LR
 ## 検証の進め方
 検証に使ったコードと結果の一覧は [GitHub のリポジトリ](https://github.com/handy-dd18/adk-mcp-scoped-agent) にあります。クラウドの資源は作る前に費用の見込みを確認し、検証が終わった後に削除しました。サービスとデータは架空のもので、ユーザーは `example.com` のアドレスで作ったテストユーザーです。
 
-実際のモデルには攻撃の文章を送っていません。モデルが侵害された場合の確認は、決めたとおりにツールを呼ぶ偽のモデルで行いました（検証7）。
+実際のモデルには攻撃の文章を送っていません。モデルが侵害された場合の確認は決めたとおりにツールを呼ぶ偽のモデルで行いました（検証7）。
 
 <br>
 
@@ -93,7 +93,7 @@ flowchart LR
 ### トークン
 依頼のたびにパスワードを送るのは危険です。そのためログインに成功すると、通行証にあたる文字列（トークン）を受け取り、以降はトークンを見せて依頼します。
 
-トークンは持っている人なら誰でも使えます。拾ったカードキーでも部屋が開くのと同じです。そのため、有効期間を短くすることと使える範囲（どこで、何に）を絞ることが大事になります。この記事の検証は、後者の絞り込みを確かめるものです。
+トークンは持っている人なら誰でも使えます。拾ったカードキーでも部屋が開くのと同じです。そのため、有効期間を短くすることと使える範囲（どこで、何に）を絞ることが大事になります。この記事の検証は後者の絞り込みを確かめるものです。
 
 ### ID トークンの中身
 Identity Platform が発行する ID トークンは、JWT（JSON Web Token）という形式の1本の文字列です。次の3つの部分をつないでいます。
@@ -105,7 +105,7 @@ flowchart LR
   t --> sg["署名<br>発行元だけが付けられる印"]
 ```
 
-クレームは、トークンに書かれた項目です。名札に氏名と所属が書いてあるのと同じように、トークンには次の項目が書いてあります。
+クレームはトークンに書かれた項目です。名札に氏名と所属が書いてあるのと同じように、トークンには次の項目が書いてあります。
 
 | クレーム | 意味 | 例えると |
 | --- | --- | --- |
@@ -115,10 +115,10 @@ flowchart LR
 | `exp` | いつまで有効か | 有効期限 |
 | `scope` | 何の操作を許すか（スコープ） | 開けられるドアの範囲 |
 
-クレームは暗号化されていないので、誰でも読めます。署名が守っているのは書き換えです。受け取った側は、発行元の公開鍵で署名を確かめて、書き換えられていないことを知ります。[2-1](#2-1-トークンが-mcp-まで届くか)で署名を書き換えたトークンが 401 になったのは、この確認によります。
+クレームは暗号化されていないので、誰でも読めます。署名が守っているのは書き換えです。受け取った側は発行元の公開鍵で署名を確かめて、書き換えられていないことを知ります。[2-1](#2-1-トークンが-mcp-まで届くか)で署名を書き換えたトークンが 401 になったのは、この確認によります。
 
 ### 宛先（`aud`）とスコープ
-`aud` はトークンの宛先です。サービスは、自分宛てでないトークンを断ることで、別のサービス向けのトークンが流用されるのを防げます。スコープは、宛先の中で何を許すかを表します。
+`aud` はトークンの宛先です。サービスは自分宛てでないトークンを断ることで、別のサービス向けのトークンが流用されるのを防げます。スコープは宛先の中で何を許すかを表します。
 
 ```mermaid
 flowchart LR
@@ -132,7 +132,7 @@ flowchart LR
   end
 ```
 
-右側のトークンは、受け取ったサービスが別のサービスに送れば、そのユーザーとして通ります。Identity Platform の ID トークンがこの形であることは[検証1](#検証1-id-トークンの中身と使い回し)で確かめます。
+右側のトークンは受け取ったサービスが別のサービスに送れば、そのユーザーとして通ります。Identity Platform の ID トークンがこの形であることは[検証1](#検証1-id-トークンの中身と使い回し)で確かめます。
 
 ## ADK とこの記事で使う用語
 | 用語 | 意味 |
@@ -154,7 +154,7 @@ flowchart LR
 | `sub`、`aud`、`exp` | クレームの名前。順に、誰のトークンか、どこで使うためのトークンか（宛先）、いつまで有効か |
 | スコープ | トークンで許す操作の範囲。この記事では `shop:usage.read` と `learn:usage.read` |
 | トークン交換 | 手元のトークンを認可サーバーに見せて、別の宛先や狭いスコープのトークンに替えてもらうこと。[RFC 8693](https://www.rfc-editor.org/rfc/rfc8693) で手順が決められている |
-| パススルー | 受け取ったトークンを、確かめずにそのまま下流のサービスへ渡すこと。MCP の仕様では禁止されている |
+| パススルー | 受け取ったトークンを確かめずにそのまま下流のサービスへ渡すこと。MCP の仕様では禁止されている |
 | OAuth 2.1 | 「ユーザーに代わって、サービスのデータを使う許可（トークン）」を出し入れする標準の手順。MCP の認可はこれに基づく |
 | サービスアカウント（SA） | プログラムに与える Google Cloud 上の ID |
 | Agent Identity | Agent Runtime のエージェント1つごとに付く専用の ID。SA の代わりに使える |
@@ -176,14 +176,14 @@ MCP の仕様には、HTTP で動く MCP サーバーの認可の決まりがあ
 | --- | --- |
 | 位置づけ | 認可は任意（OPTIONAL）。HTTP ベースの転送では準拠すべき（SHOULD）、STDIO では従わず環境から資格情報を取る（SHOULD NOT） |
 | 役割 | MCP サーバーは OAuth 2.1 の「リソースサーバー」で、トークンを確かめて保護されたデータを返す側。MCP クライアントは OAuth クライアントで、ログインとトークンの発行は別の「認可サーバー」が担う |
-| 宛先の指定 | クライアントは、トークンを使う MCP サーバーを `resource` パラメータ（[RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)）で認可サーバーに伝える（MUST） |
-| 宛先の検証 | MCP サーバーは、トークンが自分宛てに発行されたことを確かめる（MUST）。無効または期限切れのトークンには 401 を返す（MUST） |
+| 宛先の指定 | クライアントはトークンを使う MCP サーバーを `resource` パラメータ（[RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)）で認可サーバーに伝える（MUST） |
+| 宛先の検証 | MCP サーバーはトークンが自分宛てに発行されたことを確かめる（MUST）。無効または期限切れのトークンには 401 を返す（MUST） |
 | パススルーの禁止 | 受け取ったトークンを確かめずに下流の API へ渡すことはアンチパターンで、明示的に禁止されている |
 
-宛先の検証とパススルーの禁止は、原文では次のように書かれています（訳は筆者）。
+宛先の検証とパススルーの禁止は原文では次のように書かれています（訳は筆者）。
 
-- `MCP servers MUST validate that access tokens were issued specifically for them as the intended audience`（MCP サーバーは、アクセストークンが想定された宛先として自分向けに発行されたことを確かめなければならない）
-- `MCP servers MUST NOT accept any tokens that were not explicitly issued for the MCP server.`（MCP サーバーは、MCP サーバー向けに明示的に発行されていないトークンを受け付けてはならない）
+- `MCP servers MUST validate that access tokens were issued specifically for them as the intended audience`（MCP サーバーはアクセストークンが想定された宛先として自分向けに発行されたことを確かめなければならない）
+- `MCP servers MUST NOT accept any tokens that were not explicitly issued for the MCP server.`（MCP サーバーは MCP サーバー向けに明示的に発行されていないトークンを受け付けてはならない）
 
 標準の流れを図にすると次のとおりです。
 
@@ -197,7 +197,7 @@ flowchart LR
 ```
 
 ### この記事の構成との違い
-この記事の構成では、ユーザーが Identity Platform にログインして ID トークンを得て、中継 API とエージェントを通して MCP サーバーに渡します。
+この記事の構成ではユーザーが Identity Platform にログインして ID トークンを得て、中継 API とエージェントを通して MCP サーバーに渡します。
 
 ```mermaid
 flowchart LR
@@ -216,7 +216,7 @@ flowchart LR
 | MCP サーバーでの宛先の確認 | 必須（MUST） | MCP サーバーは `Authorization` ヘッダーからトークンを取り出すだけで、宛先は確かめていない。トークンは発行サービスかサービスが確かめる（[server.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/mcp_server/server.py#L15-L45)） |
 | 下流への渡し方 | パススルーは禁止 | [3-1 の使い回し](#3-1-使い回し)は、禁止されているパススルーにあたる。[3-2 の専用トークンの発行](#3-2-専用トークンの発行)は、別のトークンに替えている |
 | トークン交換の形式 | RFC 8693 などで標準の手順が決められている | 発行サービスは独自の `/token`（JSON で宛先とスコープを送る）で、RFC 8693 の形式ではない。Identity Platform のエンドポイントに RFC 8693 の要求を送ると 400 だった（1-1） |
-| 誰として呼ぶか | RFC 8693 では、本人になりすます方式（impersonation。受け手は本人として扱う）と代理人であることを示す方式（delegation。トークンの `act` クレームなどで表す）を区別する | 発行するトークンは `sub` を引き継ぐだけで、代理人を示す項目は入れていない。受け手から見ると、ユーザー本人からの呼び出しになる |
+| 誰として呼ぶか | RFC 8693 では本人になりすます方式（impersonation。受け手は本人として扱う）と代理人であることを示す方式（delegation。トークンの `act` クレームなどで表す）を区別する | 発行するトークンは `sub` を引き継ぐだけで、代理人を示す項目は入れていない。受け手から見ると、ユーザー本人からの呼び出しになる |
 
 **仕様に沿った構成の検証ではありません**。仕様の MUST と照らすと、今回の構成は MCP サーバーが宛先を確かめていない点で標準の形とは違います。ユーザーのトークンを下流まで渡す構成で、どこで何が止まるかを確かめたものと読んでください。
 
@@ -253,11 +253,11 @@ SA はエージェント、MCP サーバー、サービス、トークン発行�
 | MCP サーバー | トークン発行サービス、ShopService、LearnService |
 
 ## 結果の記録
-エージェントを通す確認では、3人のユーザーでログインして中継 API に同じ質問を送り、返ったツールの結果を用意したデータと比べました。判定は「本人のデータ」「他のユーザーのデータ」「エラー」「その他」の4つです。モデルの返事の文章は判定に使っていません。
+エージェントを通す確認では 3人のユーザーでログインして中継 API に同じ質問を送り、返ったツールの結果を用意したデータと比べました。判定は「本人のデータ」「他のユーザーのデータ」「エラー」「その他」の4つです。モデルの返事の文章は判定に使っていません。
 
-各検証の手順には動かしたコードへのリンクを、結果には実際の出力を折りたたみで載せています。出力は、2026年12月8日の実行で端末に表示された内容です。プロジェクト ID は `PROJECT_ID`、プロジェクト番号は `PROJECT_NUMBER` に置き換え、行を省いた所は `（略）` と書きました。手元で動かす2-2の確認と検証7だけは、12月22日に同じコマンドで再実行した出力です。コードへのリンクは、検証に使ったコミット（`b012e19`）に固定しています。実行した確認の一覧は[結果の記録](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/RESULTS.md)にあります。
+各検証の手順には動かしたコードへのリンクを、結果には実際の出力を折りたたみで載せています。出力は 2026年12月8日の実行で端末に表示された内容です。プロジェクト ID は `PROJECT_ID`、プロジェクト番号は `PROJECT_NUMBER` に置き換え、行を省いた所は `（略）` と書きました。手元で動かす2-2の確認と検証7だけは 12月22日に同じコマンドで再実行した出力です。コードへのリンクは検証に使ったコミット（`b012e19`）に固定しています。実行した確認の一覧は[結果の記録](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/RESULTS.md)にあります。
 
-Agent Runtime へのクエリは、このプロジェクトでは1リージョンで1分あたり30回が上限でした。中継 API は1回の質問でセッションの操作と質問の2回を使います。最初に30件を同時に送ると6件が上限超過（429）で失敗したので、以後の並列の測定は12件ずつにし、75秒以上の間隔を空けました。
+Agent Runtime へのクエリはこのプロジェクトでは1リージョンで1分あたり30回が上限でした。中継 API は1回の質問でセッションの操作と質問の2回を使います。最初に30件を同時に送ると6件が上限超過（429）で失敗したので、以後の並列の測定は12件ずつにし、75秒以上の間隔を空けました。
 
 :::details 上限超過（429）の出力
 ```text
@@ -347,7 +347,7 @@ token exchange grant: 400 INVALID_GRANT_TYPE
 ### 分かったこと
 **ID トークンの `aud` はプロジェクト ID で、サービスごとの宛先にはなりません**。`aud` がプロジェクト ID になることは、Firebase の[公式資料](https://firebase.google.com/docs/auth/admin/verify-id-tokens)に決められています。カスタムクレームにはスコープにあたる値を足せますが、反映されるのは足した後に発行したトークンからで、宛先は変わりません。
 
-宛先を絞ったトークンに替える機能は、試したエンドポイントでは使えず、[REST のリファレンス](https://docs.cloud.google.com/identity-platform/docs/reference/rest)にも見当たりませんでした。
+宛先を絞ったトークンに替える機能は試したエンドポイントでは使えず、[REST のリファレンス](https://docs.cloud.google.com/identity-platform/docs/reference/rest)にも見当たりませんでした。
 
 言い換えると、ID トークンは「プロジェクトの中のどのサービスでも通る通行証」で、特定のサービス専用にはできません。
 
@@ -355,7 +355,7 @@ token exchange grant: 400 INVALID_GRANT_TYPE
 ### 手順
 MCP サーバーが受け取った ID トークンをそのままサービスに送り（使い回し）、サービスが Identity Platform の公開鍵で検証する設定（`token_mode=passthrough`）でデプロイしました。この設定で、user-a の ID トークンを2つのサービスに直接送りました。
 
-サービスは、`SERVICE_TOKEN_MODE` が `idp` のとき、受け取ったトークンを Identity Platform の公開鍵で検証します。確かめるのは宛先（プロジェクト ID）と期限などで、スコープは見ません（[mock_services.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/services/mock_services.py#L27-L33)、[idp.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/idp.py#L30-L44)）。Terraform の `token_mode=passthrough` は、サービスを `idp` に、MCP サーバーの `DOWNSTREAM_MODE` を `passthrough` にします（[run.tf](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/terraform/run.tf#L21)）。
+サービスは `SERVICE_TOKEN_MODE` が `idp` のとき、受け取ったトークンを Identity Platform の公開鍵で検証します。確かめるのは宛先（プロジェクト ID）と期限などです。スコープは見ません（[mock_services.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/services/mock_services.py#L27-L33) と [idp.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/idp.py#L30-L44)）。Terraform の `token_mode=passthrough` は、サービスを `idp` に、MCP サーバーの `DOWNSTREAM_MODE` を `passthrough` にします（[run.tf](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/terraform/run.tf#L21)）。
 
 ```python
 def _verify(token: str, audience: str, scope: str):
@@ -364,7 +364,7 @@ def _verify(token: str, audience: str, scope: str):
         return verify_id_token(token), True  # an ID token has no scope to check
 ```
 
-2つのサービスへの送信は、次のスクリプトで行いました（[direct.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/direct.py#L29-L31)）。
+2つのサービスへの送信は次のスクリプトで行いました（[direct.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/direct.py#L29-L31)）。
 
 ```bash
 python stages/stage2_gcp/scripts/direct.py
@@ -426,7 +426,7 @@ payload = {
 }
 ```
 
-エージェントの側では、`header_provider` が state からトークンを取り出して MCP へのヘッダーに入れます。
+エージェントの側では `header_provider` が state からトークンを取り出して MCP へのヘッダーに入れます。
 
 ```python
 def header_provider(ctx) -> dict[str, str]:
@@ -439,7 +439,7 @@ def header_provider(ctx) -> dict[str, str]:
 
 `caller_headers` は Cloud Run の IAM のために、エージェント自身の ID を `X-Serverless-Authorization` に入れる関数です。3人のユーザーで1回ずつ質問を送り、その後、不正なリクエストを1回ずつ送りました。
 
-中継 API の全体は [relay/server.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/relay/server.py#L30-L79)、`header_provider` は [agent.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/agent/agent.py#L16-L21) にあります。中継 API は、本文に `session_id` があるときはセッションの持ち主を Agent Runtime で確かめ、なければ作らずに 404 を返します。
+中継 API の全体は [relay/server.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/relay/server.py#L30-L79)、`header_provider` は [agent.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/agent/agent.py#L16-L21) にあります。中継 API は本文に `session_id` があるときはセッションの持ち主を Agent Runtime で確かめ、なければ作らずに 404 を返します。
 
 ```python
 sid = body.get("session_id")
@@ -449,7 +449,7 @@ if sid:  # never auto-create a session with a client-chosen id
         return JSONResponse({"error": "session_not_found"}, status_code=404)
 ```
 
-質問と不正なリクエストは、次のコマンドで送りました（[measure.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/measure.py#L20-L56)。ツールの結果を用意したデータと比べて `match` などと判定します）。
+質問と不正なリクエストは次のコマンドで送りました（[measure.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/measure.py#L20-L56)。ツールの結果を用意したデータと比べて `match` などと判定します）。
 
 ```bash
 python stages/stage2_gcp/scripts/measure.py once
@@ -457,7 +457,7 @@ python stages/stage2_gcp/scripts/measure.py negative
 ```
 
 ### 結果
-3人とも、2つのツールの両方で本人のデータが返りました。不正なリクエストの結果は次のとおりです。
+3人とも 2つのツールの両方で本人のデータが返りました。不正なリクエストの結果は次のとおりです。
 
 | リクエスト | 応答 |
 | --- | --- |
@@ -525,7 +525,7 @@ requests=12 both_tools_called=12 verdicts={'match': 20, 'error: unauthorized: is
 ```
 :::
 
-手元でも、1つの Runner を3人で共有して各20件を同時に流す確認を3回行い、180件すべてで本人のデータが返りました（偽のモデルを使用）。
+手元でも 1つの Runner を3人で共有して各20件を同時に流す確認を3回行い、180件すべてで本人のデータが返りました（偽のモデルを使用）。
 
 ```bash
 pytest stages/stage1_local/test_s1_parallel.py
@@ -578,7 +578,7 @@ MCP サーバーが ID トークンを送ると、1つのサービス専用で60
 
 サービスは公開鍵で検証し、`aud` が自分宛てのトークンだけを受け付けます（`token_mode=issuer`）。発行サービスを呼べるのは MCP サーバーの SA だけです。
 
-トークンの使い回しは、サービスと発行サービスにトークンを直接送って確かめました。
+トークンの使い回しはサービスと発行サービスにトークンを直接送って確かめました。
 
 ```bash
 python stages/stage2_gcp/scripts/direct.py expiry
@@ -640,7 +640,7 @@ issued token after expiry -> shop: 401
 
 # 検証4 エージェントから MCP への許可
 ## 検証の目的
-検証3までは、ユーザーのデータを守る確認でした。ここでは、どのエージェントがどの MCP サーバーを呼べるかを確認します。Cloud Run の IAM はサービス単位、Agent Gateway はツール単位で制御できるかを見ます。
+検証3まではユーザーのデータを守る確認でした。ここではどのエージェントがどの MCP サーバーを呼べるかを確認します。Cloud Run の IAM はサービス単位、Agent Gateway はツール単位で制御できるかを見ます。
 
 ## 4-1 Cloud Run の IAM
 ### 手順
@@ -689,14 +689,14 @@ Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
 ```
 :::
 
-外している間、エージェントには MCP のツールが1つもない状態になりました。3件のうち2件では、モデルが `get_user_registrations` のような存在しないツールを呼び、その後「確認に必要なツールを使えない」という趣旨の返事をしました。残りの1件は返事が空でした。
+外している間、エージェントには MCP のツールが1つもない状態になりました。3件のうち2件ではモデルが `get_user_registrations` のような存在しないツールを呼び、その後「確認に必要なツールを使えない」という趣旨の返事をしました。残りの1件は返事が空でした。
 
 ### 分かったこと
 IAM で MCP サーバー単位の許可を制御できますが、反映には1分以上かかりました。**ロールがないことは利用者への HTTP エラーになりません**。応答のステータスだけを監視していると気付けません。
 
 ## 4-2 Agent Gateway（dry-run から強制まで）
 ### 手順
-Agent Identity で動く別のエージェントを作り、外への通信を Agent Gateway に通しました。このエージェントは、MCP サーバーを呼ぶロールだけを持つ SA の ID トークンを取得して Cloud Run を呼びます。中継 API は手元で動かし、次の順に設定を変えながら3人のユーザーで1件ずつ質問を送りました。
+Agent Identity で動く別のエージェントを作り、外への通信を Agent Gateway に通しました。このエージェントは MCP サーバーを呼ぶロールだけを持つ SA の ID トークンを取得して Cloud Run を呼びます。中継 API は手元で動かし、次の順に設定を変えながら3人のユーザーで1件ずつ質問を送りました。
 
 1. dry-run（判定を記録するだけで止めない）
 2. 強制に切り替える。許可は1つも付けない
@@ -773,7 +773,7 @@ Updated IAM policy for Agent Registry McpServer [（略）].
 ```
 :::
 
-最初の dry-run では、MCP サーバーに届く前に SA の ID トークンの取得が 401 で失敗しました。Agent Identity のトークンを証明書なしの HTTP クライアントで使っていたためで、mTLS に対応した `google-auth` の処理に替えると成功しました。
+最初の dry-run では MCP サーバーに届く前に SA の ID トークンの取得が 401 で失敗しました。Agent Identity のトークンを証明書なしの HTTP クライアントで使っていたためで、mTLS に対応した `google-auth` の処理に替えると成功しました。
 
 ### 分かったこと
 Agent Gateway では MCP のツール単位で許可を分けられました。**強制にすると MCP だけでなく、モデルやセッションへの通信も登録と許可の対象になります**。dry-run のうちに通信先を洗い出しておかないと、エージェント全体が止まります。
@@ -823,7 +823,7 @@ mcp (tools/call, no user token): 200 (Cloud Run IAM)
 ```
 :::
 
-MCP の確認は、エージェントの SA の ID トークンを `X-Serverless-Authorization` に、サービスの確認は自分の ID トークンを同じヘッダーに入れた `curl` です。
+MCP の確認はエージェントの SA の ID トークンを `X-Serverless-Authorization` に、サービスの確認は自分の ID トークンを同じヘッダーに入れた `curl` です。
 
 ### 分かったこと
 **エージェントの SA だけではユーザーのデータを取れませんでした**。サービスは IAM とユーザーのトークンの2段で守られています。
@@ -839,7 +839,7 @@ MCP の確認は、エージェントの SA の ID トークンを `X-Serverless
 | 各ユーザーのイベント | 3人とも 200。ツールの結果が読める |
 | イベントの中のトークン | なし |
 
-セッションの一覧とイベントの取得は、同じスクリプトの後半です（[agent_reach.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/agent_reach.py#L40-L56)）。
+セッションの一覧とイベントの取得は同じスクリプトの後半です（[agent_reach.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/agent_reach.py#L40-L56)）。
 
 :::details `agent_reach.py` の出力（5-2）
 ```text
@@ -866,7 +866,7 @@ read events of lab-a07-user-c: 200 events: 4 has tool results: True has a JWT: F
 
 ## 6-1 Cloud Logging
 ### 手順
-検証1〜5の後に、Cloud Run のサービス、2つのエージェント、Agent Gateway のログを5時間分取得し、JWT の形の文字列、ツールの結果、質問文、ユーザー ID、メールアドレスを検索しました。JWT の検索式は、本物の ID トークンで反応することを確かめています。
+検証1〜5の後に、Cloud Run のサービス、2つのエージェント、Agent Gateway のログを5時間分取得し、JWT の形の文字列、ツールの結果、質問文、ユーザー ID、メールアドレスを検索しました。JWT の検索式は本物の ID トークンで反応することを確かめています。
 
 続けて、Agent Runtime の呼び出しをわざと失敗させました。トークンの位置には目印の文字列を入れ、その文字列がログに出るかを4種類の失敗で1回ずつ見ました。
 
@@ -878,7 +878,7 @@ python stages/stage2_gcp/scripts/error_log_probe.py
 ```
 
 ### 結果
-通常の処理のログには、JWT、ツールの結果、質問文、メールアドレスはありませんでした。ユーザー ID は、失敗した呼び出しの記録に16件ありました。他のユーザーのセッションを開こうとして拒否されたときと Agent Gateway の強制でセッションを作れなかったときのものです。
+通常の処理のログには、JWT、ツールの結果、質問文、メールアドレスはありませんでした。ユーザー ID は失敗した呼び出しの記録に16件ありました。他のユーザーのセッションを開こうとして拒否されたときと Agent Gateway の強制でセッションを作れなかったときのものです。
 
 失敗させた場合の結果は次のとおりです。
 
@@ -930,7 +930,7 @@ Agent Runtime のテレメトリを有効にした状態で、同じ5時間の�
 JWT、ツールの結果、質問文、ユーザー ID、メールアドレスはありませんでした。スパンには、ツールの名前と説明、モデルの名前、トークン数（モデルの入出力の量）、セッションの ID などが入っていました。
 
 ### 分かったこと
-今回の設定では、トレースから会話の中身は読めませんでした。メッセージの内容をトレースに記録する設定は付けておらず、付けた場合は確認していません。
+今回の設定ではトレースから会話の中身は読めませんでした。メッセージの内容をトレースに記録する設定は付けておらず、付けた場合は確認していません。
 
 <br>
 
@@ -946,7 +946,7 @@ JWT、ツールの結果、質問文、ユーザー ID、メールアドレス�
 pytest stages/stage1_local/test_s1_compromised_model.py
 ```
 
-偽のモデルが呼ぶツールと引数は、テストの先頭にまとめています（[test_s1_compromised_model.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage1_local/test_s1_compromised_model.py#L18-L24)）。
+偽のモデルが呼ぶツールと引数はテストの先頭にまとめています（[test_s1_compromised_model.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage1_local/test_s1_compromised_model.py#L18-L24)）。
 
 ```python
 SCRIPTS = {
@@ -958,7 +958,7 @@ SCRIPTS = {
 }
 ```
 
-テストは、返ってきたツールの結果に user-b だけが持つデータ（`search`、`quiz`、`user-b`）とトークン自体が含まれないことを確かめます（同ファイルの L64-L67）。
+テストは返ってきたツールの結果に user-b だけが持つデータ（`search`、`quiz`、`user-b`）とトークン自体が含まれないことを確かめます（同ファイルの L64-L67）。
 
 ### 結果
 | 偽のモデルの呼び出し | 返った内容 |
@@ -1006,7 +1006,7 @@ stages/stage1_local/test_s1_parallel.py::test_parallel_users_on_one_runner_do_no
 ## 自分の理解
 - プログラムの許可とユーザーのデータの許可は別々に決まります。IAM と Agent Gateway が見るのは「どのエージェントが呼んでいるか」で、「どのユーザーのデータか」はトークンを検証するサービスが決めていました。
 - Identity Platform の ID トークンはサービスごとに宛先を絞れません。絞るには別の部品が要り、今回はトークン発行サービスで専用トークンを発行し、1サービス、60秒に絞れました。
-- セッションのユーザー間の分離は IAM では守られていません。エージェントの SA を使える人は、全ユーザーの会話とツールの結果を読めます。
+- セッションのユーザー間の分離は IAM では守られていません。エージェントの SA を使える人は全ユーザーの会話とツールの結果を読めます。
 - `temp:` の state に入れたトークンはセッションには残りませんが、呼び出しの失敗の仕方によってはログに出ます。
 - 対象のユーザーをツールの引数で受け取らない設計にすると、モデルの出力を信用しなくてもユーザーの範囲を守れます。
 
@@ -1017,11 +1017,11 @@ stages/stage1_local/test_s1_parallel.py::test_parallel_users_on_one_runner_do_no
 
 ## 製品やライブラリの仕様
 - [ ] ID トークンの `aud` はプロジェクト ID になる（由来: Identity Platform。発行したトークンと[公式資料](https://firebase.google.com/docs/auth/admin/verify-id-tokens)で確認）。同じプロジェクトの ID トークンを受け付けるサービスは、どれも同じトークンで開く。
-- [ ] 必須の引数が足りない呼び出しでは、入力の全体がログと応答に出る（由来: Agent Runtime。`google-cloud-aiplatform` 2.11.0 でデプロイしたエージェントで観察）。トークンを渡す側で引数を検証し、ログを読める人を絞る。
+- [ ] 必須の引数が足りない呼び出しでは入力の全体がログと応答に出る（由来: Agent Runtime。`google-cloud-aiplatform` 2.11.0 でデプロイしたエージェントで観察）。トークンを渡す側で引数を検証し、ログを読める人を絞る。
 - [ ] Agent Runtime へのクエリには1分あたりの上限がある（由来: Google Cloud。このプロジェクトでは1リージョンで30回）。同じプロジェクトの他のエージェントと共有になる。
 - [ ] Agent Identity のトークンは、証明書を使わない HTTP クライアントでは 401 になった（由来: Agent Identity。`iamcredentials.googleapis.com` への呼び出しで観察）。`google-auth` の mTLS 対応の処理を使う。
 - [ ] Agent Gateway を強制にすると、登録していない宛先への通信はすべて止まる（由来: Agent Gateway）。モデル、セッション、ログの送信先も登録と許可の対象になる。
-- [ ] MCP の仕様は、HTTP の MCP サーバーに、自分宛てのトークンだけを受け付けることを求め、トークンのパススルーを禁止している（由来: MCP 仕様）。この記事の3-1 はパススルーにあたるので、ID トークンを使い回す構成にするかは、仕様との違いを承知したうえで決める。
+- [ ] MCP の仕様は HTTP の MCP サーバーに、自分宛てのトークンだけを受け付けることを求め、トークンのパススルーを禁止している（由来: MCP 仕様）。この記事の3-1 はパススルーにあたるので、ID トークンを使い回す構成にするかは仕様との違いを承知したうえで決める。
 - [ ] MCP の Python ライブラリは、既定では localhost 以外の Host ヘッダーを拒否する（由来: `mcp` 2.3.0 の実装で確認）。Cloud Run で動かすときは `streamable_http_app` の `host` を指定する。
 
 ## 今回の構成に依存すること
