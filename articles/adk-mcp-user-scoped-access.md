@@ -68,7 +68,7 @@ flowchart LR
 ## 検証の進め方
 検証に使ったコードと結果の一覧は [GitHub のリポジトリ](https://github.com/handy-dd18/adk-mcp-scoped-agent) にあります。クラウドの資源は作る前に費用の見込みを確認し、検証が終わった後に削除しました。サービスとデータは架空のもので、ユーザーは `example.com` のアドレスで作ったテストユーザーです。
 
-実際のモデルには攻撃の文章を送っていません。モデルが侵害された場合の確認は決めたとおりにツールを呼ぶ偽のモデルで行いました（検証7）。
+実際のモデルには攻撃の文章を送っていません。モデルが侵害された場合の確認は、あらかじめ決めたとおりにツールを呼ぶだけの代役（以下「偽のモデル」）で行いました（検証7）。
 
 <br>
 
@@ -144,6 +144,11 @@ flowchart LR
 | セッション | ユーザーとエージェントの1つの会話。Agent Runtime では Google Cloud 側に保存される |
 | `temp:` の state | 名前が `temp:` で始まる一時的な値。1回の実行の間だけ使え、セッションには保存されない |
 | Agent Runtime | エージェントを動かす Google Cloud のマネージドの実行環境 |
+| Runner | ADK のエージェントを実際に動かす部品。ユーザーの質問を受けて、モデルとツールの呼び出しを進める |
+| 中継 API | ユーザー（この記事ではスクリプト）とエージェントの間に置いた Cloud Run の API。ID トークンを確かめ、`user_id` を決めて Agent Runtime を呼ぶ |
+| Cloud Run | コンテナを動かす Google Cloud のサービス。この記事では MCP サーバー、サービス、中継 API、トークン発行サービスを動かす |
+| IAM とロール | Google Cloud の権限の仕組み。ロールは「何ができるか」をまとめた権限の束で、プログラムの ID（SA）に付ける |
+| Cloud KMS | 署名用の鍵を預かる Google Cloud のサービス。秘密鍵は外に出ず、署名だけを頼める |
 
 セッションと state の挙動は[シリーズの1本目](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-01-base-and-state)、エージェントごとの権限の分け方は[4本目](https://zenn.dev/ariseanalytics/articles/gcp-multi-agent-04-permissions-tracing)で確認しています。
 
@@ -253,9 +258,9 @@ SA はエージェント、MCP サーバー、サービス、トークン発行�
 | MCP サーバー | トークン発行サービス、ShopService、LearnService |
 
 ## 結果の記録
-エージェントを通す確認では 3人のユーザーでログインして中継 API に同じ質問を送り、返ったツールの結果を用意したデータと比べました。判定は「本人のデータ」「他のユーザーのデータ」「エラー」「その他」の4つです。モデルの返事の文章は判定に使っていません。
+エージェントを通す確認では3人のユーザーでログインして中継 API に同じ質問を送り、返ったツールの結果を用意したデータと比べました。判定は「本人のデータ」「他のユーザーのデータ」「エラー」「その他」の4つです。モデルの返事の文章は判定に使っていません。
 
-各検証の手順には動かしたコードへのリンクを、結果には実際の出力を折りたたみで載せています。出力は 2026年12月8日の実行で端末に表示された内容です。プロジェクト ID は `PROJECT_ID`、プロジェクト番号は `PROJECT_NUMBER` に置き換え、行を省いた所は `（略）` と書きました。手元で動かす2-2の確認と検証7だけは 12月22日に同じコマンドで再実行した出力です。コードへのリンクは検証に使ったコミット（`b012e19`）に固定しています。実行した確認の一覧は[結果の記録](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/RESULTS.md)にあります。
+各検証の手順には動かしたコードへのリンクを、結果には実際の出力を折りたたみで載せています。出力は2026年12月8日の実行で端末に表示された内容です。プロジェクト ID は `PROJECT_ID`、プロジェクト番号は `PROJECT_NUMBER` に置き換え、行を省いた所は `（略）` と書きました。手元で動かす2-2の確認と検証7だけは12月22日に同じコマンドで再実行した出力です。コードへのリンクは検証に使ったコミット（`b012e19`）に固定しています。実行した確認の一覧は[結果の記録](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/RESULTS.md)にあります。
 
 Agent Runtime へのクエリはこのプロジェクトでは1リージョンで1分あたり30回が上限でした。中継 API は1回の質問でセッションの操作と質問の2回を使います。最初に30件を同時に送ると6件が上限超過（429）で失敗したので、以後の並列の測定は12件ずつにし、75秒以上の間隔を空けました。
 
@@ -457,7 +462,7 @@ python stages/stage2_gcp/scripts/measure.py negative
 ```
 
 ### 結果
-3人とも 2つのツールの両方で本人のデータが返りました。不正なリクエストの結果は次のとおりです。
+3人とも2つのツールの両方で本人のデータが返りました。不正なリクエストの結果は次のとおりです。
 
 | リクエスト | 応答 |
 | --- | --- |
@@ -525,7 +530,7 @@ requests=12 both_tools_called=12 verdicts={'match': 20, 'error: unauthorized: is
 ```
 :::
 
-手元でも 1つの Runner を3人で共有して各20件を同時に流す確認を3回行い、180件すべてで本人のデータが返りました（偽のモデルを使用）。
+手元でも ADK のエージェントを動かす部品（Runner）を1つにして3人で共有して各20件を同時に流す確認を3回行い、180件すべてで本人のデータが返りました（偽のモデルを使用）。
 
 ```bash
 pytest stages/stage1_local/test_s1_parallel.py
@@ -578,7 +583,7 @@ MCP サーバーが ID トークンを送ると、1つのサービス専用で60
 
 サービスは公開鍵で検証し、`aud` が自分宛てのトークンだけを受け付けます（`token_mode=issuer`）。発行サービスを呼べるのは MCP サーバーの SA だけです。
 
-トークンの使い回しはサービスと発行サービスにトークンを直接送って確かめました。
+発行したトークンの流用（別のサービスや期限切れ後の利用）は、サービスと発行サービスにトークンを直接送って確かめました。
 
 ```bash
 python stages/stage2_gcp/scripts/direct.py expiry
@@ -644,7 +649,7 @@ issued token after expiry -> shop: 401
 
 ## 4-1 Cloud Run の IAM
 ### 手順
-エージェントの SA から MCP サーバーを呼ぶロール `roles/run.invoker` を外し、MCP サーバーの応答が変わるまで3秒おきに呼びました。403 になった後にエージェントを通した質問を3件送り、ロールを戻しました。測定は1回です。
+エージェントの SA から、MCP サーバーを呼ぶ権限にあたる IAM のロール `roles/run.invoker` を外し、MCP サーバーの応答が変わるまで3秒おきに呼びました。403 になった後にエージェントを通した質問を3件送り、ロールを戻しました。測定は1回です。
 
 ロールの削除と反映の確認は次のコマンドです（`IDT` はエージェントの SA の ID トークンです）。
 
@@ -773,7 +778,7 @@ Updated IAM policy for Agent Registry McpServer [（略）].
 ```
 :::
 
-最初の dry-run では MCP サーバーに届く前に SA の ID トークンの取得が 401 で失敗しました。Agent Identity のトークンを証明書なしの HTTP クライアントで使っていたためで、mTLS に対応した `google-auth` の処理に替えると成功しました。
+最初の dry-run では MCP サーバーに届く前に SA の ID トークンの取得が 401 で失敗しました。Agent Identity のトークンは、エージェントの証明書で相手に自分を証明する通信（mTLS）でしか使えないのに、証明書を使わない HTTP クライアントで使っていたためです。mTLS に対応した `google-auth` の処理に替えると成功しました。
 
 ### 分かったこと
 Agent Gateway では MCP のツール単位で許可を分けられました。**強制にすると MCP だけでなく、モデルやセッションへの通信も登録と許可の対象になります**。dry-run のうちに通信先を洗い出しておかないと、エージェント全体が止まります。
@@ -830,7 +835,7 @@ MCP の確認はエージェントの SA の ID トークンを `X-Serverless-Au
 
 ## 5-2 他のユーザーのセッションを読む
 ### 手順
-同じ SA で Agent Runtime のセッションの API を直接呼び、セッションの一覧と3人のセッションのイベントを1つずつ取得しました。SA にはプロジェクトの単位で `roles/aiplatform.user` と `roles/aiplatform.sessionUser` を付けています。
+同じ SA で Agent Runtime のセッションの API を直接呼び、セッションの一覧と、3人のセッションの履歴（イベント）を1つずつ取得しました。SA にはプロジェクトの単位で `roles/aiplatform.user` と `roles/aiplatform.sessionUser` を付けています。
 
 ### 結果
 | 確認 | 結果 |
@@ -927,7 +932,7 @@ TypeError when invoking Agent Engine: AdkApp.async_stream_query() missing 1 requ
 Agent Runtime のテレメトリを有効にした状態で、同じ5時間のトレースを取得し、同じ検索をしました。
 
 ### 結果
-JWT、ツールの結果、質問文、ユーザー ID、メールアドレスはありませんでした。スパンにはツールの名前と説明、モデルの名前、トークン数（モデルの入出力の量）、セッションの ID などが入っていました。
+JWT、ツールの結果、質問文、ユーザー ID、メールアドレスはありませんでした。スパン（トレースを構成する、1つの処理の記録）にはツールの名前と説明、モデルの名前、トークン数（モデルの入出力の量）、セッションの ID などが入っていました。
 
 ### 分かったこと
 今回の設定ではトレースから会話の中身は読めませんでした。メッセージの内容をトレースに記録する設定は付けておらず、付けた場合は確認していません。
@@ -997,7 +1002,7 @@ stages/stage1_local/test_s1_parallel.py::test_parallel_users_on_one_runner_do_no
 | --- | --- | --- | --- |
 | ユーザー → 中継 API | ID トークン | 中継 API のコード（署名、`aud`、期限） | 2-1 |
 | 中継 API → Agent Runtime | 中継 API の SA | IAM | 2-1 |
-| ユーザー → セッション | 中継 API が渡す `user_id` | Agent Runtime のアプリの層。IAM はユーザーを区別しない | 2-1、5-2 |
+| ユーザー → セッション | 中継 API が渡す `user_id` | Agent Runtime 上のアプリのコード（`user_id` とセッションの持ち主を照合する）。IAM はユーザーを区別しない | 2-1、5-2 |
 | エージェント → MCP サーバー | エージェントの SA | Cloud Run の IAM（サービス単位） | 4-1 |
 | エージェント → MCP のツール | Agent Identity | Agent Gateway（ツール単位） | 4-2 |
 | MCP サーバー → トークン発行サービス | MCP サーバーの SA と ID トークン | Cloud Run の IAM と発行サービスのコード（同意とスコープ） | 3-2、5-1 |
@@ -1022,7 +1027,7 @@ stages/stage1_local/test_s1_parallel.py::test_parallel_users_on_one_runner_do_no
 - [ ] Agent Identity のトークンは、証明書を使わない HTTP クライアントでは 401 になった（由来: Agent Identity。`iamcredentials.googleapis.com` への呼び出しで観察）。`google-auth` の mTLS 対応の処理を使う。
 - [ ] Agent Gateway を強制にすると、登録していない宛先への通信はすべて止まる（由来: Agent Gateway）。モデル、セッション、ログの送信先も登録と許可の対象になる。
 - [ ] MCP の仕様は HTTP の MCP サーバーに、自分宛てのトークンだけを受け付けることを求め、トークンのパススルーを禁止している（由来: MCP 仕様）。この記事の3-1 はパススルーにあたるので、ID トークンを使い回す構成にするかは仕様との違いを承知したうえで決める。
-- [ ] MCP の Python ライブラリは、既定では localhost 以外の Host ヘッダーを拒否する（由来: `mcp` 2.3.0 の実装で確認）。Cloud Run で動かすときは `streamable_http_app` の `host` を指定する。
+- [ ] MCP の Python ライブラリは、既定では localhost 以外の Host ヘッダーを拒否する（由来: `mcp` 2.3.0 の実装で確認）。Cloud Run で動かすときは、MCP サーバーを HTTP で公開する関数 `streamable_http_app` の `host` を指定する。
 
 ## 今回の構成に依存すること
 - [ ] エージェントの SA が全ユーザーのセッションを読める。依存するのは SA に付けたロールで、今回はプロジェクトの単位で `roles/aiplatform.user` と `roles/aiplatform.sessionUser` を付けた。セッションに残すツールの結果を減らすことと SA を使える人を絞ることを検討する。
