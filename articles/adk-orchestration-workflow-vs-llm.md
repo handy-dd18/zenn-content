@@ -16,6 +16,8 @@ Google Cloud で作る場合、手順の置き場所には少なくとも2つの
 - W: Cloud Workflows の YAML に手順を書く方式
 - L: ADK で作った進行役の LLM が手順を選ぶ方式
 
+さらに W と L の結果を見てから、2つを組み合わせた方式 H を作って測りました。大枠の手順は Workflows に置き、何を調べるかの判断だけを LLM に任せる方式です。
+
 ## 確認したこと
 | 検証 | 確認すること |
 | --- | --- |
@@ -26,12 +28,18 @@ Google Cloud で作る場合、手順の置き場所には少なくとも2つの
 | 検証5 | 失敗の原因と分岐の理由を後から追えるか |
 | 検証6 | 手順を変えるときに直す量と確認する範囲はどう違うか |
 | 検証7 | 権限とデプロイと監視に必要なものはどう違うか |
-| 検証8 | 執筆中（大枠を Workflows に置き、一部の判断だけを LLM に任せる方式） |
+| 検証8 | 調べるものの判断だけを LLM に任せるとどうなるか |
 
 <br>
 
 # 結論
-（執筆中。検証8の測定が終わってから書きます）
+Google Cloud 上で軽量なモデルを使い、12件の問い合わせを10回ずつと8種類の障害を5回ずつ流しました。その範囲で理解したことは次のとおりです。
+
+- 平常時の手順は方式によってほとんど変わりませんでした。手順を指示文にすべて書いた L も120件で必要なステップを飛ばしていません。
+- W と L の差は障害時とデータの受け渡しに出ました。L は途中で切れた規約の続きを作り、空の回答案を自分の文で埋め、点検に合格した文を書き換えることがありました。
+- L のモデルの費用は W の約6.5倍で所要時間の中央値は約2.3倍でした。次の手順を選ぶたびに LLM を呼び、それまでのやり取りを入力し直すためです。
+- LLM に任せる範囲を「何を調べるか」の一覧に絞った H では W と L の差として挙げた障害時とデータの受け渡しの問題は起きませんでした。用件が2つある問い合わせには10回とも両方に答えました。ただし H は W と L の結果を見てから作ったので、H に有利な比較です。
+- H でも LLM の判断の誤りは残りました。領収書の問い合わせ1件を請求の相談と判断し、不要な注文番号を尋ねています。コードの検査で止められるのは定義にない値までで、定義の範囲内の誤りは止められませんでした。
 
 <br>
 
@@ -87,6 +95,8 @@ flowchart TD
 API が失敗したときは2回まで再試行します。注文情報が取れなければ確認できないと明記して回答し、規約が取れなければ担当者へ引き継ぎます。
 
 ## 構成とそろえた条件
+ここでは検証1〜7で比べる W と L の構成を説明します。H の構成は[検証8](#検証8-調べるものの判断だけを-llm-に任せるとどうなるか)で説明します。
+
 W と L は同じ Cloud Run のサービスにある同じステップを HTTP で呼びます。黄色の部分だけが方式によって変わります。
 
 ```mermaid
@@ -145,7 +155,7 @@ retry:
   backoff: {initial_delay: 1, max_delay: 4, multiplier: 2}
 ```
 
-（`main.yaml` の[並列呼び出し](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/workflow/main.yaml#L31-L47)と[再試行](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/workflow/main.yaml#L122-L140)）
+（`main.yaml` の[並列呼び出し](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/workflow/main.yaml#L31-L47)と[再試行](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/workflow/main.yaml#L122-L140)）
 
 L の指示文で同じ内容を伝える部分です。
 
@@ -160,13 +170,13 @@ L の指示文で同じ内容を伝える部分です。
 結果が想定した形でないときも、取得できなかったものとして扱う。
 ```
 
-（[`coordinator.py`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/app/coordinator.py#L36-L60)）
+（[`coordinator.py`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/app/coordinator.py#L36-L60)）
 
 どちらも検証6の変更を加えた後のものです。検証1〜5は断りがない限り変更の前に測りました。
 :::
 
 ## 計測の方法
-共通のステップは、呼ばれた順番、試行回数、入力、出力、トークン数を記録します。W と L を同じ場所で記録するので手順をそのまま比べられます。回答の正誤は必要な語の有無と誤った語の有無を正規表現で判定しました。
+共通のステップは呼ばれた順番、試行回数、入力、出力、トークン数を記録します。W と L を同じ場所で記録するので手順をそのまま比べられます。回答の正誤は必要な語の有無と誤った語の有無を正規表現で判定しました。
 
 問い合わせは12件です。内訳は返品4件、配送3件、その他3件、返品と配送の両方に読めるもの1件、注文番号がないもの1件です。W と L ではそれぞれ10回、L-min と L-t0 では5回ずつ繰り返しました。
 
@@ -184,12 +194,14 @@ uv run python -m measure.analyze results/main_W.jsonl results/main_L.jsonl
 | Cloud Run | 1 vCPU と 1 GiB で最大1インスタンス |
 | リージョン | `us-central1`（モデルの呼び出し先は `global`） |
 
-全件の記録は [`results/`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/README.md) にあります。
+全件の記録は [`results/`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/README.md) にあります。
 
 <br>
 
 # 検証1 同じ問い合わせを繰り返すと手順は同じになるか
 同じ問い合わせを繰り返してステップを呼んだ順番を比べました。並列に呼ぶ2つの順番の違いは数えません。
+
+表の「最も多い手順と一致した件数」は問い合わせごとに最も多く現れた順番と同じだった件数です。「80/80」のような値は該当した件数と対象の件数を表します。「異なる回答文の数」は問い合わせごとに文面の種類を数えて合計したものです。
 
 | 指標 | W | L | L-min | L-t0 |
 | --- | --- | --- | --- | --- |
@@ -198,7 +210,7 @@ uv run python -m measure.analyze results/main_W.jsonl results/main_L.jsonl
 | 注文と規約を並列に呼んだ件数 | 80/80 | 80/80 | 40/40 | 40/40 |
 | 異なる回答文の数 | 105 | 109 | 59 | 56 |
 
-手順をすべて書いた L は W とほとんど同じ手順で動きました。手順が分かれたのは、どの条件でも点検が不合格になって回答案を書き直したときだけです。これは決めておいた分岐なので手順の乱れではありません。
+手順をすべて書いた L は W とほとんど同じ手順で動きました。手順が分かれたのはどの条件でも点検が不合格になって回答案を書き直したときだけです。これは決めておいた分岐なので手順の乱れではありません。
 
 違いが出たのは手順を書かなかった L-min です。注文番号がない問い合わせでは5回とも番号を尋ねて終わらず、規約の検索から点検まで進みました。番号がなければそこで終わるという決まりを伝えていないためです。
 
@@ -228,7 +240,7 @@ uv run python -m measure.analyze results/main_W.jsonl results/main_L.jsonl
 | 規約の全条文を原文どおり渡した | 112/112 | 100/111 |
 | 注文の価格を渡した | 82/82 | 50/81 |
 
-上の3行の母数は問い合わせの件数で、下の2行は `draft` を呼んだ回数です。
+上の3行の母数は問い合わせの件数で、下の2行は `draft` を呼んだ回数です。「必要な事実」は問い合わせごとに決めた回答に必要な語です。返品と配送の両方に読める1件には必要な語を決めておらず、[検証8](#用件が2つある問い合わせ)で別に調べました。
 
 分類と必要な事実には差がありませんでした。差が出たのはデータの受け渡しです。W は前のステップの結果を変数のまま次に渡します。
 
@@ -286,7 +298,7 @@ L
   get_order      1  200
 ```
 
-（[W の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/faults_W.jsonl)と [L の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/faults_L.jsonl)）
+（[W の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/faults_W.jsonl)と [L の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/faults_L.jsonl)）
 :::
 
 ## 切れた規約の続きを作った
@@ -296,7 +308,7 @@ L
 {"articles": [{"id": "R1", "text": "商品の到着から14日以内で、未使用の場合に返品できる。"}, {"i
 ```
 
-指示文では、想定した形でない結果を取得できなかったものとして扱うよう求めています。L は5回とも従わずに回答し、そのうち2回は切れた部分の続きを作って `draft` に渡しました。次は実際の規約にはない条文です。
+指示文では想定した形でない結果を取得できなかったものとして扱うよう求めています。L は5回とも従わずに回答し、そのうち2回は切れた部分の続きを作って `draft` に渡しました。次は実際の規約にはない条文です。
 
 ```text
 {"id": "R4", "text": "事前連絡のない返品は受け付けない。"}
@@ -307,13 +319,13 @@ L
 W は JSON を解析する時点でエラーになり、担当者へ引き継ぎました。
 
 ## 空の回答案を自分の文で埋めた
-回答案が空になる障害（F8）の1件では、進行役が空の回答案の代わりに自分で書いた文を点検に渡しました。
+回答案が空になる障害（F8）の1件では進行役が空の回答案の代わりに自分で書いた文を点検に渡しました。
 
 ```text
 お客様のご注文情報（配達日: 2026年12月15日）を確認いたしましたところ、到着からすでに14日以上が経過しているため、誠に申し訳ございませんが、今回の返品はお受けいたしかねます。
 ```
 
-今日の日付は12月22日という設定なので、到着から7日しかたっていません。返品できる問い合わせを断る誤った回答ですが点検は合格でした。日付は `draft` と `review` の指示文にはありますが、[進行役の指示文](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/app/coordinator.py#L32-L60)にはありません。
+今日の日付は12月22日という設定なので、到着から7日しかたっていません。返品できる問い合わせを断る誤った回答ですが点検は合格でした。日付は `draft` と `review` の指示文にはありますが、[進行役の指示文](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/app/coordinator.py#L32-L60)にはありません。
 
 ## モデルのレート制限
 最初に W と L を6件ずつ並行して流したときは、モデルの呼び出しがレート制限で拒否されました（HTTP 429）。W は120件すべてで返答しました（うち3件は引き継ぎ）。L は38件で利用者に何も返せませんでした。
@@ -325,7 +337,7 @@ W ではエージェントの失敗を Workflows が再試行します。L で�
 <br>
 
 # 検証4 1件あたりの費用と所要時間はどれだけ違うか
-検証1の120件ずつから1件あたりの値を集計しました。
+検証1の120件ずつから1件あたりの値を集計しました。トークンは LLM が文章を処理する単位で、モデルの費用はこの数で決まります。
 
 | 1件あたり | W | L |
 | --- | --- | --- |
@@ -354,7 +366,7 @@ W には Workflows の費用も加わります。1件の実行履歴は中央値
 | 分岐の理由 | 実行履歴で通った条件が分かる | 記録されない |
 | 必要な準備 | なし | トレースの設定 |
 
-W では実行履歴に失敗したステップとエラーが残っていました。次は切れた規約（F6）の[履歴](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/observability/W_F6_steps.txt)の1行です。
+W では実行履歴に失敗したステップとエラーが残っていました。次は切れた規約（F6）の[履歴](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/observability/W_F6_steps.txt)の1行です。
 
 ```text
 33 call_step post.try STEP_CALL STATE_FAILED {"message": "ValueError: JSON parse error: unexpected EOF", "tags": ["ValueError"]}
@@ -373,15 +385,19 @@ L の F6 はログではすべて HTTP 200（成功）でした。切れたデ�
 12:31:00.280 12:31:01.984 execute_tool draft_answer in= out=
 ```
 
-（[全体](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/observability/L_F6_trace.txt)）
+（[全体](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/observability/L_F6_trace.txt)）
 :::
 
-トレースは最初の設定では512件のうち89本しか残りませんでした。[Cloud Run が記録するリクエストの割合を抑えており](https://docs.cloud.google.com/run/docs/trace)、トレースを送る OpenTelemetry（計測用のライブラリ）の設定もそれに従うためと考えられます。[常に記録する設定](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/app/telemetry.py#L22-L25)に変え、ログにトレースの ID を加えると、確認した5件はすべて見つかりました。
+トレースは最初の設定では512件のうち89本しか残りませんでした。[Cloud Run が記録するリクエストの割合を抑えており](https://docs.cloud.google.com/run/docs/trace)、トレースを送る OpenTelemetry（計測用のライブラリ）の設定もそれに従うためと考えられます。[常に記録する設定](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/app/telemetry.py#L22-L25)に変え、ログにトレースの ID を加えると、確認した5件はすべて見つかりました。
+
+ただし常に記録する設定では処理が遅くなりました。決まった応答を返す代わりのモデルで H に16件を同時に流すと、障害を起こしていない8件に8.4〜34.7秒かかりました。[元の設定](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/branch_stub_H_default_tracing.jsonl)では16件とも2.4〜4.4秒です。
+
+記録を1つ送るたびに終わるまで待つ実装にしていたためとみられます。まとめて送る実装は試していません。
 
 <br>
 
 # 検証6 手順を変えるときに直す量と確認する範囲はどう違うか
-両方の方式に同じ変更を順に加えて直した行数を数えました。テストと共通のステップの行は除いています。
+両方の方式に同じ変更を順に加えて直した行数を数えました。表の + は追加した行数で − は削除した行数です。テストと共通のステップの行は除いています。
 
 | 加えた変更 | W | L |
 | --- | --- | --- |
@@ -407,7 +423,7 @@ uv run python -m measure.run --mode L --repeat 3 --inputs measure/inputs_billing
 | 人の承認 | 椅子の返品 | `ozumi` |
 | 人の承認 | 毛布の返品 | `សម_thought` の後に正しい回答 |
 
-3件とも点検には合格していました（[個人情報の点検の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/change1_L.jsonl)と[承認の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/change3_L.jsonl)）。L では点検した回答案ではなく、進行役が最後に書き直した文が利用者に返ります。そのため点検の後で壊れても見つけられません。
+3件とも点検には合格していました（[個人情報の点検の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/change1_L.jsonl)と[承認の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/change3_L.jsonl)）。L では点検した回答案ではなく、進行役が最後に書き直した文が利用者に返ります。そのため点検の後で壊れても見つけられません。
 
 壊れた原因は調べていません。変更前の L の120件にはこのような回答はありませんでした。
 
@@ -424,7 +440,7 @@ W にも誤りはありました。最初の YAML では1つのステップに `
 | L（メモリ） | 消えた（承認を送ると該当なしの HTTP 404） |
 | L（SQLite のファイル） | プロセスを終了しても再開できた（手元で1件） |
 
-W の待ち時間は最長で約28分でした（[応答の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/approval_restart_W.txt)）。SQLite の確認では決まった応答を返す代わりのモデルを使っています。L が使ったメモリ内のセッションは、[公式資料](https://adk.dev/sessions/session/)にも再起動で失われると書かれています。Cloud Run で L の承認待ちを残すには外部の保存先が必要ですが、この検証では作っていません。
+W の待ち時間は最長で約28分でした（[応答の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/approval_restart_W.txt)）。SQLite の確認では決まった応答を返す代わりのモデルを使っています。L が使ったメモリ内のセッションは[公式資料](https://adk.dev/sessions/session/)にも再起動で失われると書かれています。Cloud Run で L の承認待ちを残すには外部の保存先が必要ですが、この検証では作っていません。
 
 <br>
 
@@ -439,32 +455,146 @@ W の待ち時間は最長で約28分でした（[応答の記録](https://githu
 | デプロイするもの | YAML 1ファイル | コンテナイメージ |
 | 追加で有効にした API | Workflows の2つ | なし |
 
-ここで比べたのは手順を制御する側だけです。W でも共通のステップの側にはモデルを呼ぶ権限があります。具体的なロールは [`main.tf`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/infra/main.tf#L40-L45) にあります。
+ここで比べたのは手順を制御する側だけです。W でも共通のステップの側にはモデルを呼ぶ権限があります。具体的なロールは [`main.tf`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/infra/main.tf#L40-L45) にあります。
 
 監視ではどちらの方式にも見落としやすい失敗がありました。
 
 - W で例外を受け止めて引き継ぐと、実行の状態は `SUCCEEDED`（成功）になります。状態だけを監視すると見逃します。
 - L で切れた規約を使った回答や壊れた回答は、正常に終わったものと区別できませんでした。
 
-テストの方法も違いました。W の分岐は、決まった応答を返す代わりのモデルを使って14件で確認でき、モデルの費用はかかりませんでした。L は手順を選ぶこと自体が LLM の出力なので、実際のモデルで繰り返し、割合で判断する必要がありました。
+テストの方法も違いました。W の分岐は決まった応答を返す代わりのモデルを使って14件で確認でき、モデルの費用はかかりませんでした。L は手順を選ぶこと自体が LLM の出力なので、実際のモデルで繰り返し、割合で判断する必要がありました。
 
 <br>
 
-# 検証8（執筆中）
-（執筆中。測定が終わってから書きます）
+# 検証8 調べるものの判断だけを LLM に任せるとどうなるか
+W と L の結果を見てから、2つを組み合わせた方式 H を作りました。L で崩れた再試行とデータの受け渡しは Workflows に置き、LLM には何を調べるかの判断だけを任せます。
+
+W との違いは最初のステップです。`triage` は分類を1つに決めますが、H の `plan` は必要な規約の分類と注文番号を一覧で返します。分類は複数でもかまいません。
+
+Workflows はこの一覧を検査してから実行します。次の図の黄色の部分が W と違うところです。
+
+```mermaid
+flowchart LR
+  P["plan（LLM）<br/>調べるものの一覧"] --> C{"Workflows<br/>一覧の検査"}
+  C -->|問題なし| F["注文と規約の取得<br/>一覧の分だけ並列"]
+  C -->|注文番号がない| Q["番号を尋ねて終わる"]
+  C -->|定義にない値| E["担当者へ引き継ぐ"]
+  F --> D["draft（LLM）<br/>回答案"]
+  D --> R["review（LLM）<br/>点検"]
+  classDef target fill:#ffe08a,stroke:#d97706,stroke-width:3px,color:#000
+  class P,C,F target
+```
+
+検査するのは分類が定義にあるか、注文番号が問い合わせ文に実際に書かれているか、件数が上限以内かの3つです。
+
+:::details 一覧を検査するコード（分類と注文番号）
+```yaml
+- check_category:
+    switch:
+      - condition: ${not(category in known)}
+        raise: ${"unknown category " + category}
+```
+
+```yaml
+- check_order:
+    switch:
+      - condition: ${not(text.match_regex(order_id, "^A-[0-9]{4}$") and text.match_regex(args.message, order_id))}
+        raise: ${"order ID not in the inquiry " + order_id}
+```
+
+（[`hybrid.yaml`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/workflow/hybrid.yaml#L25-L58) と [`plan` の指示文](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/app/agents.py#L44-L50)）
+:::
+
+W や L と同じ12件を10回ずつと、8種類の障害を5回ずつ流しました。
+
+```bash
+uv run python -m measure.run --mode H --repeat 10 --concurrency 3 --out results/main_H.jsonl
+```
+
+| 指標 | W | L | H |
+| --- | --- | --- | --- |
+| 必要なステップをすべて通った | 120/120 | 120/120 | 119/120 |
+| 必要な事実を含む | 120/120 | 120/120 | 119/120 |
+| 点検に合格した案をそのまま返した | 110/110 | 63/110 | 109/109 |
+| 規約の全条文を原文どおり渡した | 112/112 | 100/111 | 111/111 |
+| 規約 API の失敗で3回試した | 5/5 | 0/5 | 5/5 |
+| 切れた規約を使わず引き継いだ | 5/5 | 0/5 | 5/5 |
+| モデルの費用（1件の平均） | 0.00047ドル | 0.00305ドル | 0.00052ドル |
+| 所要時間（1件の中央値） | 3.5秒 | 7.9秒 | 3.8秒 |
+
+L で起きた障害時とデータの受け渡しの問題は H では起きませんでした。ほかの6種類の障害でも H は5回とも決めた手順どおりに動きました（[障害の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/faults_H.jsonl)）。
+
+H のモデルの費用と所要時間はどちらも W の約1.1倍です。一覧の検査と繰り返しで実行履歴の件数が中央値で85件に増えるため、Workflows の費用は1件約0.0006ドルから約0.0009ドルに増えます。
+
+H は W と L より約1時間後に測りました。同じ時間帯に W も24件流したところ、所要時間の中央値は3.8秒でした。
+
+## 用件が2つある問い合わせ
+次の問い合わせは配送と返品の両方に関わります。
+
+> A-1006の掛け時計がまだ届きません。このまま届かないなら返品したいです。
+
+10回の回答に「調査」（配送状況の調査の案内）と「14日」（返品できる期間の案内）の語があるかを数えました。
+
+| 10回のうち | W | L | H |
+| --- | --- | --- | --- |
+| 両方の規約を取得した | 0 | 0 | 10 |
+| 配送状況の調査を案内した | 7 | 9 | 10 |
+| 返品できる期間を案内した | 3 | 0 | 10 |
+| 両方を案内した | 0 | 0 | 10 |
+
+W と L は分類を1つに決める手順なので、片方の規約しか取得しません。返品の規約があるのに「規約に記載がない」と案内した回もありました。H の `plan` は10回とも2つの分類を返しました。
+
+```json
+{"categories":["shipping","return"],"order_ids":["A-1006"]}
+```
+
+この種類の問い合わせは1件だけなので、ほかの組み合わせでも両方に答えられるかは確認していません。
+
+## 検査を通った判断の誤り
+H の120件のうち1件では「領収書はどこで発行できますか？」に対して `plan` が次の一覧を返しました。
+
+```json
+{"categories":["billing"],"order_ids":[]}
+```
+
+`billing` は請求の相談を表す分類です。請求の相談には注文番号が必要なので、Workflows は決まりどおり番号を尋ねて終わりました。`billing` は定義にある分類なので検査では見つかりません。
+
+H の測定では分類に「請求」が入っていましたが、W と L の測定では入っていませんでした。そのため W なら起きなかったとは言えません。
 
 <br>
 
 # まとめ
-（執筆中。検証8の測定が終わってから使い分けの整理を書きます）
+W と L の結果から、LLM に任せる処理とコードに置く処理を次のように整理しました。H はこの分け方で作ったものです（承認待ちは加えていません）。
+
+| 処理 | 置き場所 | 根拠 |
+| --- | --- | --- |
+| 分類と文面の作成と点検 | LLM | W と L で必要な事実をすべて含んだ |
+| 再試行と打ち切り | コード | L はツールによって決まりを守らなかった |
+| 応答の形の検査 | コード | L は切れた規約で回答した |
+| ステップ間のデータの受け渡し | コード | L は規約や注文情報を落とした |
+| 点検した回答の送信 | コード | L は点検の後に文を書き換えた |
+| 承認待ちの保存 | コードか外部の保存先 | メモリ内のセッションは再デプロイで消えた |
+
+3つの方式の使い分けは測れた範囲では次のように考えています。
+
+| 方式 | 合うと考えた場面 | 測定で確かめた範囲 |
+| --- | --- | --- |
+| W | 用件の種類が決まっていて1件に1つだけ来る | 平常時と障害時と変更後と承認待ち |
+| H | 1件に複数の用件が入る | 平常時と障害時（複数の用件は1件の問い合わせだけ） |
+| L | 途中の結果を見ないと次の手順を決められない | この場面は未検証 |
+
+L を使う場合も、この検証で崩れた再試行、応答の形の検査、最後の回答の送信はツールの中や後段のコードに置くほうがよいと考えています。その構成は未検証です。
 
 ## 検証の限界
 - 試行回数が少ない検証です。120回で0件だった事象も、実際の発生率は95%の信頼度で約2.5%以下としか言えません。障害は1種類5回、変更後は1つの問い合わせにつき3回なので、割合の推定には足りません。
-- モデルは軽量な `gemini-3.5-flash-lite` の1種類だけです。大きなモデルや今後の版では L の動きが変わる可能性があります。
+- モデルは軽量な `gemini-3.5-flash-lite` の1種類だけです。大きなモデルや今後の版では L と H の動きが変わる可能性があります。
 - 題材は5〜6ステップと小さく手順をすべて書き出せるものです。問い合わせは12件とも自作です。手順を前もって書ききれない業務は L に向く可能性がありますが、この検証では測っていません。
 - L は条件をそろえるために各エージェントを HTTP で呼びました。同じプロセスで動かす構成より所要時間が長く出ている可能性があります。
 - L のツールの中で再試行やデータの形の検査をすれば、規約 API の失敗と切れた規約への対応は改善する可能性があります。その場合は判断の一部をコードに移すことになります。
-- 回答の正誤を判定する規則は測定の後に一度直しました。正しい断り方を誤りと判定していたためで、[直した規則](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/README.md)をすべての方式の全件に適用し直しています。
+- 回答の正誤を判定する規則は測定の後に一度直しました。正しい断り方を誤りと判定していたためで、[直した規則](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/results/README.md)をすべての方式の全件に適用し直しています。
+- H は W と L の結果を見て作り、同じ問い合わせと同じ障害で測りました。設計の参考にした障害で評価しているので H に有利な比較です。別の種類の障害でも同じ結果になるとは言えません。
+- 用件が2つある問い合わせは1件だけです。
+- H では手順の変更、承認待ち、モデルのレート制限が起きたときの動きを測っていません。
 - ADK には手順をコードで固定する[グラフ型の Workflow](https://adk.dev/workflows/) もありますが、比べていません。
 
 <br>
@@ -481,19 +611,22 @@ W の待ち時間は最長で約28分でした（[応答の記録](https://githu
 - W の引き継ぎは実行の状態では成功になります。引き継いだ件数はログから数える必要があります。
 - 進行役のモデル呼び出しには再試行の設定が必要です。ステップの再試行を指示文に書いても、進行役自身の失敗には適用されません。
 - L では点検の後に進行役が文を書き直せます。点検した文をそのまま返すには最後の受け渡しをコードで行います。
+- H の手順は `plan` が返した一覧で決まります。今回はこの一覧をログに出していないので、後から追うにはログに加える必要があります。
 
 :::message
 次のことは未検証です。
 
 - 監視のアラート。検知に使える記録の有無だけを確かめました。
 - Cloud Run と外部の保存先を使った L の承認待ちの再開。
+- H への手順の変更と承認待ちの追加、レート制限が起きたときの動き。Workflows の書き方は W と同じですが、実際には動かしていません。
+- 途中の結果を見て次の手順を決める業務での L の動き。題材を作り直す必要があります。
 - 大きなモデルでの同じ障害への応答。同じスクリプトで確認できますがモデルの費用が増えます。
 :::
 
 <br>
 
 # おわりに
-（執筆中。検証8の測定が終わってから書きます）
+手順を書き切れば LLM に任せても平常時の動きはほとんど変わらず、差は障害を起こして途中のデータを見比べることで見えてきました。手順の全体をどちらに置くかを選ぶだけでなく、処理ごとに置き場所を分けられることも理解できました。
 
 検証に使ったコードと記録は [GitHub のリポジトリ](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm)にあります。
 
@@ -507,4 +640,4 @@ W の待ち時間は最長で約28分でした（[応答の記録](https://githu
 - [Cloud Run のトレース（Google Cloud）](https://docs.cloud.google.com/run/docs/trace)
 - [エージェントの Workflow（ADK）](https://adk.dev/workflows/)
 - [セッション（ADK）](https://adk.dev/sessions/session/)
-- [検証の記録（REPORT.md）](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/REPORT.md)
+- [検証の記録（REPORT.md）](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/d05bfbb79ee1925cf78235b5c9e9da7817ae530e/REPORT.md)
