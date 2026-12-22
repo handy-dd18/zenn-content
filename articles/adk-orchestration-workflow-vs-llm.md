@@ -145,7 +145,7 @@ retry:
   backoff: {initial_delay: 1, max_delay: 4, multiplier: 2}
 ```
 
-（`main.yaml` の[並列呼び出し](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/workflow/main.yaml#L31-L47)と[再試行](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/workflow/main.yaml#L98-L116)）
+（`main.yaml` の[並列呼び出し](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/workflow/main.yaml#L31-L47)と[再試行](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/workflow/main.yaml#L122-L140)）
 
 L の指示文で同じ内容を伝える部分です。
 
@@ -160,7 +160,7 @@ L の指示文で同じ内容を伝える部分です。
 結果が想定した形でないときも、取得できなかったものとして扱う。
 ```
 
-（[`coordinator.py`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/app/coordinator.py#L36-L60)）
+（[`coordinator.py`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/app/coordinator.py#L36-L60)）
 
 どちらも検証6の変更を加えた後のものです。検証1〜5は断りがない限り変更の前に測りました。
 :::
@@ -184,7 +184,7 @@ uv run python -m measure.analyze results/main_W.jsonl results/main_L.jsonl
 | Cloud Run | 1 vCPU と 1 GiB で最大1インスタンス |
 | リージョン | `us-central1`（モデルの呼び出し先は `global`） |
 
-全件の記録は [`results/`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/README.md) にあります。
+全件の記録は [`results/`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/README.md) にあります。
 
 <br>
 
@@ -286,7 +286,7 @@ L
   get_order      1  200
 ```
 
-（[W の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/faults_W.jsonl)と [L の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/faults_L.jsonl)）
+（[W の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/faults_W.jsonl)と [L の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/faults_L.jsonl)）
 :::
 
 ## 切れた規約の続きを作った
@@ -313,7 +313,7 @@ W は JSON を解析する時点でエラーになり、担当者へ引き継ぎ
 お客様のご注文情報（配達日: 2026年12月15日）を確認いたしましたところ、到着からすでに14日以上が経過しているため、誠に申し訳ございませんが、今回の返品はお受けいたしかねます。
 ```
 
-今日の日付は12月22日という設定なので、到着から7日しかたっていません。返品できる問い合わせを断る誤った回答ですが点検は合格でした。日付は `draft` と `review` の指示文にはありますが、[進行役の指示文](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/app/coordinator.py#L32-L60)にはありません。
+今日の日付は12月22日という設定なので、到着から7日しかたっていません。返品できる問い合わせを断る誤った回答ですが点検は合格でした。日付は `draft` と `review` の指示文にはありますが、[進行役の指示文](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/app/coordinator.py#L32-L60)にはありません。
 
 ## モデルのレート制限
 最初に W と L を6件ずつ並行して流したときは、モデルの呼び出しがレート制限で拒否されました（HTTP 429）。W は120件すべてで返答しました（うち3件は引き継ぎ）。L は38件で利用者に何も返せませんでした。
@@ -354,7 +354,7 @@ W には Workflows の費用も加わります。1件の実行履歴は中央値
 | 分岐の理由 | 実行履歴で通った条件が分かる | 記録されない |
 | 必要な準備 | なし | トレースの設定 |
 
-W では実行履歴に失敗したステップとエラーが残っていました。次は切れた規約（F6）の[履歴](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/observability/W_F6_steps.txt)の1行です。
+W では実行履歴に失敗したステップとエラーが残っていました。次は切れた規約（F6）の[履歴](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/observability/W_F6_steps.txt)の1行です。
 
 ```text
 33 call_step post.try STEP_CALL STATE_FAILED {"message": "ValueError: JSON parse error: unexpected EOF", "tags": ["ValueError"]}
@@ -373,10 +373,10 @@ L の F6 はログではすべて HTTP 200（成功）でした。切れたデ�
 12:31:00.280 12:31:01.984 execute_tool draft_answer in= out=
 ```
 
-（[全体](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/observability/L_F6_trace.txt)）
+（[全体](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/observability/L_F6_trace.txt)）
 :::
 
-トレースは最初の設定では512件のうち89本しか残りませんでした。[Cloud Run が記録するリクエストの割合を抑えており](https://docs.cloud.google.com/run/docs/trace)、トレースを送る OpenTelemetry（計測用のライブラリ）の設定もそれに従うためと考えられます。[常に記録する設定](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/app/telemetry.py#L22-L23)に変え、ログにトレースの ID を加えると、確認した5件はすべて見つかりました。
+トレースは最初の設定では512件のうち89本しか残りませんでした。[Cloud Run が記録するリクエストの割合を抑えており](https://docs.cloud.google.com/run/docs/trace)、トレースを送る OpenTelemetry（計測用のライブラリ）の設定もそれに従うためと考えられます。[常に記録する設定](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/app/telemetry.py#L22-L25)に変え、ログにトレースの ID を加えると、確認した5件はすべて見つかりました。
 
 <br>
 
@@ -407,7 +407,7 @@ uv run python -m measure.run --mode L --repeat 3 --inputs measure/inputs_billing
 | 人の承認 | 椅子の返品 | `ozumi` |
 | 人の承認 | 毛布の返品 | `សម_thought` の後に正しい回答 |
 
-3件とも点検には合格していました（[個人情報の点検の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/change1_L.jsonl)と[承認の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/change3_L.jsonl)）。L では点検した回答案ではなく、進行役が最後に書き直した文が利用者に返ります。そのため点検の後で壊れても見つけられません。
+3件とも点検には合格していました（[個人情報の点検の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/change1_L.jsonl)と[承認の後の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/change3_L.jsonl)）。L では点検した回答案ではなく、進行役が最後に書き直した文が利用者に返ります。そのため点検の後で壊れても見つけられません。
 
 壊れた原因は調べていません。変更前の L の120件にはこのような回答はありませんでした。
 
@@ -424,7 +424,7 @@ W にも誤りはありました。最初の YAML では1つのステップに `
 | L（メモリ） | 消えた（承認を送ると該当なしの HTTP 404） |
 | L（SQLite のファイル） | プロセスを終了しても再開できた（手元で1件） |
 
-W の待ち時間は最長で約28分でした（[応答の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/approval_restart_W.txt)）。SQLite の確認では決まった応答を返す代わりのモデルを使っています。L が使ったメモリ内のセッションは、[公式資料](https://adk.dev/sessions/session/)にも再起動で失われると書かれています。Cloud Run で L の承認待ちを残すには外部の保存先が必要ですが、この検証では作っていません。
+W の待ち時間は最長で約28分でした（[応答の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/approval_restart_W.txt)）。SQLite の確認では決まった応答を返す代わりのモデルを使っています。L が使ったメモリ内のセッションは、[公式資料](https://adk.dev/sessions/session/)にも再起動で失われると書かれています。Cloud Run で L の承認待ちを残すには外部の保存先が必要ですが、この検証では作っていません。
 
 <br>
 
@@ -439,7 +439,7 @@ W の待ち時間は最長で約28分でした（[応答の記録](https://githu
 | デプロイするもの | YAML 1ファイル | コンテナイメージ |
 | 追加で有効にした API | Workflows の2つ | なし |
 
-ここで比べたのは手順を制御する側だけです。W でも共通のステップの側にはモデルを呼ぶ権限があります。具体的なロールは [`main.tf`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/infra/main.tf#L40-L45) にあります。
+ここで比べたのは手順を制御する側だけです。W でも共通のステップの側にはモデルを呼ぶ権限があります。具体的なロールは [`main.tf`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/infra/main.tf#L40-L45) にあります。
 
 監視ではどちらの方式にも見落としやすい失敗がありました。
 
@@ -464,7 +464,7 @@ W の待ち時間は最長で約28分でした（[応答の記録](https://githu
 - 題材は5〜6ステップと小さく手順をすべて書き出せるものです。問い合わせは12件とも自作です。手順を前もって書ききれない業務は L に向く可能性がありますが、この検証では測っていません。
 - L は条件をそろえるために各エージェントを HTTP で呼びました。同じプロセスで動かす構成より所要時間が長く出ている可能性があります。
 - L のツールの中で再試行やデータの形の検査をすれば、規約 API の失敗と切れた規約への対応は改善する可能性があります。その場合は判断の一部をコードに移すことになります。
-- 回答の正誤を判定する規則は測定の後に一度直しました。正しい断り方を誤りと判定していたためで、[直した規則](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/README.md)をすべての方式の全件に適用し直しています。
+- 回答の正誤を判定する規則は測定の後に一度直しました。正しい断り方を誤りと判定していたためで、[直した規則](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/results/README.md)をすべての方式の全件に適用し直しています。
 - ADK には手順をコードで固定する[グラフ型の Workflow](https://adk.dev/workflows/) もありますが、比べていません。
 
 <br>
@@ -507,4 +507,4 @@ W の待ち時間は最長で約28分でした（[応答の記録](https://githu
 - [Cloud Run のトレース（Google Cloud）](https://docs.cloud.google.com/run/docs/trace)
 - [エージェントの Workflow（ADK）](https://adk.dev/workflows/)
 - [セッション（ADK）](https://adk.dev/sessions/session/)
-- [検証の記録（REPORT.md）](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/REPORT.md)
+- [検証の記録（REPORT.md）](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/66865f142c8e4eb8de445b9c461a742eb50cd98a/REPORT.md)
