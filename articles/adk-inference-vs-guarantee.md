@@ -38,6 +38,13 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 
 仮説ごとの結果は[まとめ](#まとめ)に載せています。
 
+## ADK を使い GCP を使わない理由
+題材に ADK を使ったのは、比べたい「コードで強制する仕組み」が揃っているためです。[ツールの実行前とエラー時の callback](https://adk.dev/callbacks/types-of-callbacks/)、[確認ゲート](https://adk.dev/tools-custom/confirmation/)、[セッションの state](https://adk.dev/sessions/state/) を使う前提で題材を決めました。それぞれの意味は[前提知識](#前提知識)で説明しています。
+
+ADK は `pip` でインストールするライブラリで、[エージェントを手元で動かせます](https://adk.dev/get-started/python/)。今回はクラウドへのデプロイも GCP のリソースの利用もしていません。
+
+LLM の部分は決まったツール呼び出しを返すスタブに替え、Runner・callback・確認ゲートは本物の ADK を通しました。実際の Gemini は呼んでいません。呼ぶには [API キーかクラウドのプロジェクトの設定](https://adk.dev/agents/models/google-gemini/)が必要で、今回は用意していないためです。クラウドにデプロイした場合に挙動が変わるかは確認していません。
+
 ## 確認したこと
 | 検証 | 確認すること |
 | --- | --- |
@@ -50,7 +57,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 <br>
 
 # 結論
-検証して理解したことは次のとおりです。手元の環境で LLM を台本どおりに応答するものに替えて確認しました。実際の Gemini は呼んでいません。
+検証して理解したことは次のとおりです。どれも手元で LLM をスタブに替えて確認した結果です。
 
 - 推察で入るのは依頼の文面から思いつきやすい条件でした。短い指示だけで作ったコードには3回とも2つの検査が入っていました。存在しない注文へのエラーと発送済みの注文のキャンセル拒否です。
 - 問題は前提のばらつきではなく3回に共通した欠落でした。キャンセルできる状態などの主な前提は3回とも同じでしたが、注文の所有者の確認、検索件数の上限、ツールを呼ぶ回数の上限は3回とも入っていません。他人の注文のキャンセルは3回とも成功しました。
@@ -91,12 +98,10 @@ A に渡した指示は次の1文です。リポジトリの外の空のディ�
 
 C では[仕様を作る工程](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/4f7523b94a898d8f5d42f8a0cdb21bad991efe4b/speckit/prompts/2-specify.txt)で題材に加えて4つの受け入れ条件を指示しました。他人の注文、発送済みの注文、検索件数の超過、注文データの障害です。
 
-環境は Linux（WSL2）、`google-adk` 2.17.1、Claude Code 2.1.78、Spec Kit 1.5.2.dev0 です。
+環境は Linux（WSL2）、`google-adk` 2.17.1、Claude Code 2.1.78、Spec Kit 1.5.2.dev0 です。クラウドのリソースは使わず手元だけで動かしました。
 
 ## 不正な呼び出しの流し方
-確認するのは、不正な呼び出しが来たときにコードで止まるかどうかです。LLM がその呼び出しをするかどうかは測っていません。そのため LLM だけを決まったツール呼び出しを返すスタブに替え、Runner、callback、確認ゲートは本物の ADK を通しました。
-
-流した呼び出しは次の5つです。
+確認するのは、不正な呼び出しが来たときにコードで止まるかどうかです。LLM がその呼び出しをするかどうかは測っていません。そのため確かめたい呼び出しを LLM のスタブに返させました。流したのは次の5つです。
 
 - 他人の注文のキャンセル
 - 発送済みの注文のキャンセル
@@ -374,6 +379,7 @@ ADK の仕様に関することは次のとおりです。
 次のことは未検証です。
 
 - 実際の Gemini が不正な呼び出しをどの程度行うか、文章での確認の指示をどの程度守るか。API キーとプロジェクトの設定がなかったため未実施で、用意すれば確認できます。費用は見積もっていません。
+- クラウドにデプロイした場合に挙動が変わるか。今回は手元だけで動かしたため未実施で、確認するにはデプロイしたエージェントに同じ呼び出しを流す必要があります。
 - 残っている悪いコードが次の生成に真似されるか。A と C は既存のコードがない状態から生成しており、確認するには A のコードを置いた環境から生成し直す必要があります。
 - 仕様とコードのガードを最初から組み合わせるとどうなるか。確認するには Spec Kit の憲章に B のガードの原則を加えて作る必要があり、未実施です。
 :::
@@ -389,6 +395,9 @@ ADK の仕様に関することは次のとおりです。
 
 # 参考リンク
 - [All Code Is Slop (Except Mine) — Lauren Tan, SpaceXSI（YouTube）](https://youtu.be/O_zcc6Xl12g)
+- [Python（ADK の Get started）](https://adk.dev/get-started/python/)
+- [Types of callbacks（ADK）](https://adk.dev/callbacks/types-of-callbacks/)
+- [State（ADK）](https://adk.dev/sessions/state/)
 - [Tool Confirmation（ADK）](https://adk.dev/tools-custom/confirmation/)
 - [Spec Kit（GitHub）](https://github.com/github/spec-kit)
 - [Gemini のモデル一覧（Google AI Studio）](https://aistudio.google.com/docs/models)
