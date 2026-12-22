@@ -18,7 +18,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 - サービスに渡すトークンの使える先と時間を絞れるか
 - エージェント自身の権限で、ユーザーのトークンなしに届いてしまう範囲はどこか
 
-ID トークン、`aud`、Agent Gateway などの用語は[前提知識](#前提知識)で説明しています。
+認証や認可になじみがない場合は、先に[認証と認可の基礎](#認証と認可の基礎)を読んでください。ID トークンやクレーム、`aud` などの用語を、例えと図で説明しています。MCP の仕様で決められた認可の形と、この記事の構成の違いは[MCP の標準の認可との関係](#mcp-の標準の認可との関係)にまとめました。
 
 ## 検証した対象と選んだ理由
 ユーザーの認証には、Google Cloud のサービスで、メールアドレスとパスワードのログインを用意できる Identity Platform を使いました。エージェントは Agent Runtime、MCP サーバーとサービスは Cloud Run で動かしています。エージェントから MCP への通信の制御は、Cloud Run の IAM と Agent Gateway の2つを試しました。
@@ -58,6 +58,67 @@ flowchart LR
 <br>
 
 # 前提知識
+## 認証と認可の基礎
+この記事では認証と認可の用語が多く出てきます。先にホテルに例えて整理します。
+
+### 認証と認可
+| 言葉 | 意味 | ホテルの例 |
+| --- | --- | --- |
+| 認証 | 相手が誰かを確かめること | フロントで身分証を見せて、宿泊者本人だと確かめる |
+| 認可 | 確かめた相手に、何を許すかを決めること | 渡されたカードキーで、自分の部屋とロビーだけが開く |
+
+```mermaid
+flowchart LR
+  user["ユーザー"] -->|"① ID とパスワードでログイン"| idp["ログインの仕組み<br>（認証）"]
+  idp -->|"② 通行証（トークン）を渡す"| user
+  user -->|"③ トークンを付けて依頼"| svc["サービス"]
+  svc -->|"④ トークンを確かめて、この人に許す範囲を決める（認可）"| data["その人のデータだけを返す"]
+```
+
+### トークン
+依頼のたびにパスワードを送るのは危険です。そのためログインに成功すると、通行証にあたる文字列（トークン）を受け取り、以降はトークンを見せて依頼します。
+
+トークンは持っている人なら誰でも使えます。拾ったカードキーでも部屋が開くのと同じです。そのため、有効期間を短くすることと、使える範囲（どこで、何に）を絞ることが大事になります。この記事の検証は、後者の絞り込みを確かめるものです。
+
+### ID トークンの中身
+Identity Platform が発行する ID トークンは、JWT（JSON Web Token）という形式の1本の文字列です。次の3つの部分をつないでいます。
+
+```mermaid
+flowchart LR
+  t["ID トークン<br>（1本の文字列）"] --> h["ヘッダー<br>署名の方式など"]
+  t --> p["クレーム<br>誰の、どこ宛ての、いつまでの、という項目の一覧"]
+  t --> sg["署名<br>発行元だけが付けられる印"]
+```
+
+クレームは、トークンに書かれた項目です。名札に氏名と所属が書いてあるのと同じように、トークンには次の項目が書いてあります。
+
+| クレーム | 意味 | 例えると |
+| --- | --- | --- |
+| `iss` | 誰が発行したか | 発行したホテル |
+| `sub` | このトークンは誰のものか（ユーザーの ID） | 宿泊者の名前 |
+| `aud` | どこで使うためのトークンか（宛先） | 「このホテル専用」の印 |
+| `exp` | いつまで有効か | 有効期限 |
+| `scope` | 何の操作を許すか（スコープ） | 開けられるドアの範囲 |
+
+クレームは暗号化されていないので、誰でも読めます。署名が守っているのは書き換えです。受け取った側は、発行元の公開鍵で署名を確かめて、書き換えられていないことを知ります。[2-1](#2-1-トークンが-mcp-まで届くか)で署名を書き換えたトークンが 401 になったのは、この確認によります。
+
+### 宛先（`aud`）とスコープ
+`aud` はトークンの宛先です。サービスは、自分宛てでないトークンを断ることで、別のサービス向けのトークンが流用されるのを防げます。スコープは、宛先の中で何を許すかを表します。
+
+```mermaid
+flowchart LR
+  subgraph A["宛先が1つのトークン（aud が ShopService）"]
+    ta["トークン"] --> sa["ShopService<br>受け付ける"]
+    ta -. "宛先が違う" .-> la["LearnService<br>断る"]
+  end
+  subgraph B["宛先を絞れないトークン（aud がプロジェクト ID）"]
+    tb["トークン"] --> sb["ShopService<br>受け付ける"]
+    tb --> lb["LearnService<br>受け付ける"]
+  end
+```
+
+右側のトークンは、受け取ったサービスが別のサービスに送れば、そのユーザーとして通ります。Identity Platform の ID トークンがこの形であることは[検証1](#検証1-id-トークンの中身と、そのまま渡した場合)で確かめます。
+
 ## ADK とこの記事で使う用語
 | 用語 | 意味 |
 | --- | --- |
@@ -74,10 +135,12 @@ flowchart LR
 ## 認証と認可の用語
 | 用語 | 意味 |
 | --- | --- |
-| ID トークン | ログインしたユーザーが誰かを示す、署名付きの文字列（JWT）。中の項目をクレームと呼ぶ |
-| `sub`、`aud`、`exp` | クレームの名前。順に、誰のトークンか、どこで使うためのトークンか、いつまで有効か |
+| ID トークン | ログインしたユーザーが誰かを示す、署名付きの文字列（JWT）。中の項目をクレームと呼ぶ（[基礎](#id-トークンの中身)） |
+| `sub`、`aud`、`exp` | クレームの名前。順に、誰のトークンか、どこで使うためのトークンか（宛先）、いつまで有効か |
 | スコープ | トークンで許す操作の範囲。この記事では `shop:usage.read` と `learn:usage.read` |
-| トークン交換 | 手元のトークンを別の宛先や狭いスコープのトークンに替えること。[RFC 8693](https://www.rfc-editor.org/rfc/rfc8693) で手順が決められている |
+| トークン交換 | 手元のトークンを認可サーバーに見せて、別の宛先や狭いスコープのトークンに替えてもらうこと。[RFC 8693](https://www.rfc-editor.org/rfc/rfc8693) で手順が決められている |
+| パススルー | 受け取ったトークンを、確かめずにそのまま下流のサービスへ渡すこと。MCP の仕様では禁止されている |
+| OAuth 2.1 | 「ユーザーに代わって、サービスのデータを使う許可（トークン）」を出し入れする標準の手順。MCP の認可はこれに基づく |
 | サービスアカウント（SA） | プログラムに与える Google Cloud 上の ID |
 | Agent Identity | Agent Runtime のエージェント1つごとに付く専用の ID。SA の代わりに使える |
 | Agent Registry | エージェント、MCP サーバー、接続先を登録する台帳 |
@@ -89,6 +152,58 @@ flowchart LR
 | --- | --- | --- |
 | `Authorization` | ユーザーのトークン | 中継 API、トークン発行役、サービスのコード |
 | `X-Serverless-Authorization` | 呼び出し元のプログラムの ID トークン | Cloud Run の IAM |
+
+## MCP の標準の認可との関係
+MCP の仕様には、HTTP で動く MCP サーバーの認可の決まりがあります（[Authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization) と [Security Best Practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)）。2026年12月22日に両ページを読みました。ページに版の日付はなく、本文中の参照から2026-07-28版と推定しています。
+
+### 仕様の要点
+| 論点 | 仕様の内容 |
+| --- | --- |
+| 位置づけ | 認可は任意（OPTIONAL）。HTTP ベースの転送では準拠すべき（SHOULD）、STDIO では従わず環境から資格情報を取る（SHOULD NOT） |
+| 役割 | MCP サーバーは OAuth 2.1 の「リソースサーバー」で、トークンを確かめて保護されたデータを返す側。MCP クライアントは OAuth クライアントで、ログインとトークンの発行は別の「認可サーバー」が担う |
+| 宛先の指定 | クライアントは、トークンを使う MCP サーバーを `resource` パラメータ（[RFC 8707](https://www.rfc-editor.org/rfc/rfc8707)）で認可サーバーに伝える（MUST） |
+| 宛先の検証 | MCP サーバーは、トークンが自分宛てに発行されたことを確かめる（MUST）。無効または期限切れのトークンには 401 を返す（MUST） |
+| パススルーの禁止 | 受け取ったトークンを確かめずに下流の API へ渡すことはアンチパターンで、明示的に禁止されている |
+
+宛先の検証とパススルーの禁止は、原文では次のように書かれています（訳は筆者）。
+
+- `MCP servers MUST validate that access tokens were issued specifically for them as the intended audience`（MCP サーバーは、アクセストークンが想定された宛先として自分向けに発行されたことを確かめなければならない）
+- `MCP servers MUST NOT accept any tokens that were not explicitly issued for the MCP server.`（MCP サーバーは、MCP サーバー向けに明示的に発行されていないトークンを受け付けてはならない）
+
+標準の流れを図にすると次のとおりです。
+
+```mermaid
+flowchart LR
+  user["ユーザー"] --> client["MCP クライアント"]
+  client -->|"① ログインとトークンの発行を依頼<br>（使い先は MCP サーバーと伝える）"| as["認可サーバー"]
+  as -->|"② 宛先が MCP サーバーのトークン"| client
+  client -->|"③ トークンを付けて呼ぶ"| mcp["MCP サーバー<br>（宛先が自分か確かめる）"]
+  mcp -->|"④ 受け取ったトークンは渡さず、<br>下流 API 用の別のトークンで呼ぶ"| api["下流の API"]
+```
+
+### この記事の構成との違い
+この記事の構成では、ユーザーが Identity Platform にログインして ID トークンを得て、中継 API とエージェントを通して MCP サーバーに渡します。
+
+```mermaid
+flowchart LR
+  user["ユーザー"] -->|"① ログイン"| idp["Identity Platform"]
+  idp -->|"② ID トークン<br>（宛先はプロジェクト ID）"| user
+  user -->|"③ ID トークンを付けて質問"| relay["中継 API"]
+  relay -->|"④ 署名と宛先を確かめ、<br>state に入れて渡す"| agent["エージェント"]
+  agent -->|"⑤ ヘッダーに入れて呼ぶ"| mcp["MCP サーバー"]
+  mcp -->|"⑥ 3-1 はそのまま渡す<br>3-2 は発行役で別のトークンに替える"| svc["サービス"]
+```
+
+| 論点 | 仕様の標準の形 | この記事の構成 |
+| --- | --- | --- |
+| トークンの取り方 | MCP クライアントが認可サーバーと OAuth のやり取りをして取る | ユーザーがスクリプトで Identity Platform にログインして取る。MCP クライアントの OAuth のやり取りはない |
+| トークンの宛先 | MCP サーバー宛て（`resource` パラメータで指定） | プロジェクト ID。MCP サーバー宛てではない（[1-1](#1-1-id-トークンのクレーム)） |
+| MCP サーバーでの宛先の確認 | 必須（MUST） | MCP サーバーは `Authorization` ヘッダーからトークンを取り出すだけで、宛先は確かめていない。トークンは発行役かサービスが確かめる（[server.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/mcp_server/server.py#L15-L45)） |
+| 下流への渡し方 | パススルーは禁止 | [3-1](#3-1-id-トークンをそのまま渡す)はそのまま渡すので、禁止されている形にあたる。[3-2](#3-2-トークン発行役で、宛先とスコープを絞った短命のトークンにする)は別のトークンに替えている |
+| トークン交換の形式 | RFC 8693 などで標準の手順が決められている | 発行役は独自の `/token`（JSON で宛先とスコープを送る）で、RFC 8693 の形式ではない。Identity Platform のエンドポイントに RFC 8693 の要求を送ると 400 だった（1-1） |
+| 誰として呼ぶか | RFC 8693 では、本人になりすます方式（impersonation。受け手は本人として扱う）と、代理人であることを示す方式（delegation。トークンの `act` クレームなどで表す）を区別する | 発行するトークンは `sub` を引き継ぐだけで、代理人を示す項目は入れていない。受け手から見ると、ユーザー本人からの呼び出しになる |
+
+仕様に沿った構成の検証ではありません。仕様の MUST と照らすと、今回の構成は MCP サーバーが宛先を確かめていない点で標準の形とは違います。ユーザーのトークンを下流まで渡す構成で、どこで何が止まるかを確かめたものと読んでください。
 
 ## 題材のサービスと構成
 架空の2つのサービス ShopService と LearnService に、3人のテストユーザーのデータを用意しました。
@@ -170,6 +285,8 @@ python stages/stage2_gcp/scripts/idp_users.py claims
 ### 分かったこと
 ID トークンの `aud` はプロジェクト ID で、サービスごとの宛先にはなりません。カスタムクレームで情報を足しても `aud` は変わりませんでした。宛先を絞ったトークンに替える機能は、試したエンドポイントでは使えず、[REST のリファレンス](https://docs.cloud.google.com/identity-platform/docs/reference/rest)にも見当たりませんでした。
 
+言い換えると、ID トークンは「プロジェクトの中のどのサービスでも通る通行証」で、特定のサービス専用にはできません。
+
 ## 1-2 ID トークンをそのまま MCP とサービスに渡す
 ### 手順
 MCP サーバーが受け取った ID トークンをそのままサービスに渡し、サービスが Identity Platform の公開鍵で検証する設定（`token_mode=passthrough`）でデプロイしました。この設定で、user-a の ID トークンを2つのサービスに直接送りました。
@@ -191,6 +308,16 @@ ID トークンをそのまま渡す構成は動きます。ただし、1つの�
 
 ## 2-1 トークンが MCP まで届くか
 ### 手順
+トークンが通る経路は次のとおりです。ユーザーを区別する `user_id` は ID トークンの `sub` から決めます。
+
+```mermaid
+flowchart LR
+  user["ユーザー"] -->|"ID トークン"| relay["中継 API<br>（トークンを確かめる）"]
+  relay -->|"user_id と<br>temp: の state のトークン"| agent["エージェント<br>（Agent Runtime）"]
+  agent -->|"Authorization ヘッダー"| mcp["MCP サーバー"]
+  mcp --> svc["サービス"]
+```
+
 中継 API は ID トークンを検証し、`sub` を `user_id` として Agent Runtime を呼びます。トークンは `temp:` の state に入れて渡します。
 
 ```python
@@ -253,6 +380,18 @@ def header_provider(ctx) -> dict[str, str]:
 # 検証3 サービスに渡すトークンの2通り
 ## 検証の目的
 検証1で、ID トークンは宛先もスコープも絞れないことが分かりました。MCP サーバーからサービスに渡すトークンを2通りの方法で用意し、漏れたときに使える範囲を比べます。
+
+```mermaid
+flowchart LR
+  subgraph one["3-1 ID トークンをそのまま渡す"]
+    m1["MCP サーバー"] -->|"ID トークン<br>（宛先はプロジェクト ID）"| s1["ShopService と LearnService<br>どちらも受け付ける"]
+  end
+  subgraph two["3-2 発行役で別のトークンに替える"]
+    m2["MCP サーバー"] -->|"ID トークン"| iss["トークン発行役"]
+    iss -->|"宛先は1つ、60秒のトークン"| m2
+    m2 -->|"発行されたトークン"| s2["宛先のサービスだけが受け付ける"]
+  end
+```
 
 ## 3-1 ID トークンをそのまま渡す
 ### 手順
@@ -496,18 +635,22 @@ pytest stages/stage1_local/test_s1_compromised_model.py
 - [ ] Agent Runtime へのクエリには1分あたりの上限がある（由来: Google Cloud。このプロジェクトでは1リージョンで30回）。同じプロジェクトの他のエージェントと共有になる。
 - [ ] Agent Identity のトークンは、証明書を使わない HTTP クライアントでは 401 になった（由来: Agent Identity。`iamcredentials.googleapis.com` への呼び出しで観察）。`google-auth` の mTLS 対応の処理を使う。
 - [ ] Agent Gateway を強制にすると、登録していない宛先への通信はすべて止まる（由来: Agent Gateway）。モデル、セッション、ログの送信先も登録と許可の対象になる。
+- [ ] MCP の仕様は、HTTP の MCP サーバーに、自分宛てのトークンだけを受け付けることを求め、トークンのパススルーを禁止している（由来: MCP 仕様。2026年12月22日に読んだページ）。この記事の3-1 はパススルーにあたるので、ID トークンをそのまま渡す構成にするかは、仕様との違いを承知したうえで決める。
 - [ ] MCP の Python ライブラリは、既定では localhost 以外の Host ヘッダーを拒否する（由来: `mcp` 2.3.0 の実装で確認）。Cloud Run で動かすときは `streamable_http_app` の `host` を指定する。
 
 ## 今回の構成に依存すること
 - [ ] エージェントの SA が全ユーザーのセッションを読める。依存するのは SA に付けたロールで、今回はプロジェクトの単位で `roles/aiplatform.user` と `roles/aiplatform.sessionUser` を付けた。セッションに残すツールの結果を減らすことと、SA を使える人を絞ることを検討する。
 - [ ] 中継 API が `user_id` をトークンから決めることが、セッションの分離の前提になる。Agent Runtime を直接呼べる ID を中継 API だけに絞る（今回、ほかの ID が呼べないことは確かめていない）。
 - [ ] MCP を呼べないときも利用者には 200 が返る。ツールの失敗を応答のステータスとは別に監視する。
+- [ ] MCP サーバーがトークンの宛先を確かめていない。確かめるのは発行役かサービスで、MCP サーバーまでのどこかで別のトークンを渡されたときの動きは確かめていない。仕様どおりにするには、MCP サーバー宛てのトークンを認可サーバーから発行する形にする。
 - [ ] ツールの呼び出し回数に制限がない。必要ならエージェントか MCP サーバーで制限する。
 
 ## 検証で確認できなかったこと
 | 項目 | 確認していない理由 |
 | --- | --- |
 | Agent Identity の認証マネージャー（auth manager）で、ユーザーの同意を得てトークンを取得する方法（3-legged OAuth） | 公開した認可サーバーか Google の OAuth クライアントが必要で、今回は用意しなかった。[公式資料](https://docs.cloud.google.com/iam/docs/auth-with-3lo-v2)の手順を読んだだけ |
+| MCP 仕様どおりの OAuth 2.1 の構成（MCP クライアントが認可サーバーから MCP サーバー宛てのトークンを得て、MCP サーバーが宛先を確かめる） | この記事はユーザーのトークンを下流まで渡す構成の確認が目的で、標準の形は作っていない |
+| RFC 8693 の形式でのトークン交換と、`act` クレームを使った代理の表現 | 発行役は独自の形式で作った。Identity Platform は RFC 8693 の要求に 400 を返した |
 | 12件より多い同時実行での混在 | Agent Runtime のクエリの上限に当たる |
 | 盗まれた ID トークンを別の場所から使われた場合 | 今回の構成には、トークンを送り主に結び付ける仕組みがない |
 | 実際のモデルがプロンプトインジェクションにどう反応するか | 攻撃の文章を実際のモデルに送らない方針にした |
@@ -519,9 +662,15 @@ pytest stages/stage1_local/test_s1_compromised_model.py
 # おわりに
 ユーザー本人のトークンを下流まで渡し、ツールに引数を持たせない構成では、並列に流しても、偽のモデルに悪意のある呼び出しをさせても、他のユーザーのデータは返りませんでした。一方で、エージェントの SA は全ユーザーのセッションを読め、失敗した呼び出しではトークンの位置の値がログに出ました。サービスのデータを守るだけでは足りず、エージェントの周りに残るセッションとログも同じように扱う必要があると分かりました。
 
+また、MCP の仕様と照らすと、この構成は MCP サーバーが自分宛てのトークンかを確かめていない点で標準の形とは違います。仕様に沿った構成にする場合は、認可サーバーが MCP サーバー宛てのトークンを発行する形から作り直すことになります。
+
 <br>
 
 # 参考リンク
+- [MCP Authorization（仕様）](https://modelcontextprotocol.io/specification/latest/basic/authorization)
+- [MCP Security Best Practices（仕様）](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)
+- [RFC 8693 OAuth 2.0 Token Exchange](https://www.rfc-editor.org/rfc/rfc8693)
+- [RFC 8707 Resource Indicators for OAuth 2.0](https://www.rfc-editor.org/rfc/rfc8707)
 - [Agent Gateway overview](https://docs.cloud.google.com/gemini-enterprise-agent-platform/govern/gateways/agent-gateway-overview)
 - [Governing agentic workloads with Agent Gateway（コードラボ）](https://codelabs.developers.google.com/cloudnet-agent-gateway)
 - [Agent Gateway egress from Agent Runtime to Google MCP（コードラボ）](https://codelabs.developers.google.com/agw-cuj-arun-egress-gmcp)
