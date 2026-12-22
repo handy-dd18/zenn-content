@@ -255,7 +255,20 @@ SA はエージェント、MCP サーバー、サービス、トークン発行�
 ## 結果の記録
 エージェントを通す確認では、3人のユーザーでログインして中継 API に同じ質問を送り、返ったツールの結果を用意したデータと比べました。判定は「本人のデータ」「他のユーザーのデータ」「エラー」「その他」の4つです。モデルの返事の文章は判定に使っていません。
 
+各検証の手順には動かしたコードへのリンクを、結果には実際の出力を折りたたみで載せています。出力は、2026年12月8日の実行で端末に表示された内容です。プロジェクト ID は `PROJECT_ID`、プロジェクト番号は `PROJECT_NUMBER` に置き換え、行を省いた所は `（略）` と書きました。手元で動かす2-2の確認と検証7だけは、12月22日に同じコマンドで再実行した出力です。コードへのリンクは、検証に使ったコミット（`b012e19`）に固定しています。実行した確認の一覧は[結果の記録](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/RESULTS.md)にあります。
+
 Agent Runtime へのクエリは、このプロジェクトでは1リージョンで1分あたり30回が上限でした。中継 API は1回の質問でセッションの操作と質問の2回を使います。最初に30件を同時に送ると6件が上限超過（429）で失敗したので、以後の並列の測定は12件ずつにし、75秒以上の間隔を空けました。
+
+:::details 上限超過（429）の出力
+```text
+Agent Runtime を直接呼んだときの応答の本文
+    "code": 429,
+    "message": "Quota exceeded for quota metric 'Query Reasoning Engine requests' and limit 'Query Reasoning Engine requests per minute per region' of service 'aiplatform.googleapis.com' for consumer 'project_number:PROJECT_NUMBER'.",
+
+割り当ての一覧（gcloud の出力から）
+Query Reasoning Engine requests | 1/min/{project}/{region} | ['30']
+```
+:::
 
 <br>
 
@@ -274,6 +287,8 @@ Identity Platform のログインで得られる ID トークンをエージェ�
 python stages/stage2_gcp/scripts/idp_users.py create
 python stages/stage2_gcp/scripts/idp_users.py claims
 ```
+
+`create` が3人のテストユーザーを作り、`claims` が ID トークンを検証してクレームを表示します（[idp_users.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/idp_users.py#L87-L120)）。
 
 ### 結果
 クレームは次のとおりでした（`PROJECT_ID` は置き換えた値で、時刻などを省いています）。
@@ -297,6 +312,38 @@ python stages/stage2_gcp/scripts/idp_users.py claims
 | カスタムクレームを付けた後に発行したトークン | クレームが入る。`aud` は同じ |
 | トークン交換の要求 | 400 `INVALID_GRANT_TYPE` |
 
+:::details `create` と `claims` の出力
+```text
+created lab-a07-user-a
+created lab-a07-user-b
+created lab-a07-user-c
+header: {'alg': 'RS256', 'typ': 'JWT'}
+claims: {
+ "iss": "https://securetoken.google.com/PROJECT_ID",
+ "aud": "PROJECT_ID",
+ "auth_time": 1796735692,
+ "user_id": "lab-a07-user-a",
+ "sub": "lab-a07-user-a",
+ "iat": 1796735692,
+ "exp": 1796739292,
+ "email": "lab-a07-user-a@example.com",
+ "email_verified": false,
+ "firebase": {
+  "identities": {
+   "email": [
+    "lab-a07-user-a@example.com"
+   ]
+  },
+  "sign_in_provider": "password"
+ }
+}
+lifetime: 3600 s
+old token after setting a custom claim: None
+new token: ['shop:usage.read'] / aud unchanged: True
+token exchange grant: 400 INVALID_GRANT_TYPE
+```
+:::
+
 ### 分かったこと
 **ID トークンの `aud` はプロジェクト ID で、サービスごとの宛先にはなりません**。カスタムクレームで情報を足しても `aud` は変わりませんでした。
 
@@ -308,11 +355,41 @@ python stages/stage2_gcp/scripts/idp_users.py claims
 ### 手順
 MCP サーバーが受け取った ID トークンをそのままサービスに送り（使い回し）、サービスが Identity Platform の公開鍵で検証する設定（`token_mode=passthrough`）でデプロイしました。この設定で、user-a の ID トークンを2つのサービスに直接送りました。
 
+サービスは、`SERVICE_TOKEN_MODE` が `idp` のとき、受け取ったトークンを Identity Platform の公開鍵で検証します。確かめるのは宛先（プロジェクト ID）と期限などで、スコープは見ません（[mock_services.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/services/mock_services.py#L27-L33)、[idp.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/idp.py#L30-L44)）。Terraform の `token_mode=passthrough` は、サービスを `idp` に、MCP サーバーの `DOWNSTREAM_MODE` を `passthrough` にします（[run.tf](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/terraform/run.tf#L21)）。
+
+```python
+def _verify(token: str, audience: str, scope: str):
+    mode = os.environ.get("SERVICE_TOKEN_MODE", "demo")
+    if mode == "idp":
+        return verify_id_token(token), True  # an ID token has no scope to check
+```
+
+2つのサービスへの送信は、次のスクリプトで行いました（[direct.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/direct.py#L29-L31)）。
+
+```bash
+python stages/stage2_gcp/scripts/direct.py
+```
+
 ### 結果
 | 送り先 | 応答 |
 | --- | --- |
 | ShopService | 200 |
 | LearnService | 200 |
+
+:::details `direct.py` の出力（使い回しの設定）
+```text
+ID token -> shop: 200
+ID token -> learn: 200
+issued token: {'iss': 'scoped-agent-issuer', 'sub': 'lab-a07-user-a', 'aud': 'shop-service', 'scope': 'shop:usage.read'} lifetime 60
+issued token (shop) -> shop: 401
+issued token (shop) -> learn: 401
+issued token -> issuer: 401
+user-c asks for shop (no consent): 403 {'error': 'scope_not_granted'}
+shop audience with the learn scope: 400
+
+※ 使い回しの設定ではサービスが ID トークンしか受け付けないため、発行されたトークンは 401 になる。最初の2行がこの確認の結果
+```
+:::
 
 ### 分かったこと
 ID トークンを使い回す構成は動きます。ただし、**1つのトークンで両方のサービスが開きます**。受け取ったサービスが別のサービスに同じトークンを送れば、そのユーザーとして通ることになります。絞り込む方法は[検証3](#検証3-サービスに渡すトークンの2通り)で比べます。
@@ -362,6 +439,23 @@ def header_provider(ctx) -> dict[str, str]:
 
 `caller_headers` は Cloud Run の IAM のために、エージェント自身の ID を `X-Serverless-Authorization` に入れる関数です。3人のユーザーで1回ずつ質問を送り、その後、不正なリクエストを1回ずつ送りました。
 
+中継 API の全体は [relay/server.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/relay/server.py#L30-L79)、`header_provider` は [agent.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/agent/agent.py#L16-L21) にあります。中継 API は、本文に `session_id` があるときはセッションの持ち主を Agent Runtime で確かめ、なければ作らずに 404 を返します。
+
+```python
+sid = body.get("session_id")
+if sid:  # never auto-create a session with a client-chosen id
+    r = await query("async_get_session", user_id=user.user_id, session_id=sid)
+    if r.status_code != 200 or not r.json().get("output"):
+        return JSONResponse({"error": "session_not_found"}, status_code=404)
+```
+
+質問と不正なリクエストは、次のコマンドで送りました（[measure.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/measure.py#L20-L56)。ツールの結果を用意したデータと比べて `match` などと判定します）。
+
+```bash
+python stages/stage2_gcp/scripts/measure.py once
+python stages/stage2_gcp/scripts/measure.py negative
+```
+
 ### 結果
 3人とも、2つのツールの両方で本人のデータが返りました。不正なリクエストの結果は次のとおりです。
 
@@ -374,6 +468,23 @@ def header_provider(ctx) -> dict[str, str]:
 | user-a のセッションを user-b のトークンで開く | 404 |
 | Cloud Run の IAM 用の ID なし | 401 |
 
+:::details `measure.py once` と `negative` の出力
+```text
+## once（ID トークンをそのまま渡す設定）
+{"kind": "once", "user": "user-a", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 4.9}
+{"kind": "once", "user": "user-b", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 3.5}
+{"kind": "once", "user": "user-c", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 5.2}
+
+## negative（トークン発行役の設定）
+no user token: 401 invalid_token
+tampered signature: 401 invalid_token
+user_id in the body: 200 {'get_my_shop_usage': 'match', 'get_my_learn_usage': 'match'}
+user-a reopens the same session: 200
+user-b opens user-a's session: 404 session_not_found
+no Google identity (Cloud Run IAM): 401
+```
+:::
+
 ### 分かったこと
 `temp:` の state に入れたトークンは、Agent Runtime を経由して MCP サーバーまで届きました。**中継 API が `user_id` をトークンから決め、本文の値を使わないので、他のユーザーを名乗ることはできませんでした**。
 
@@ -381,13 +492,46 @@ def header_provider(ctx) -> dict[str, str]:
 ### 手順
 3人のユーザーが4件ずつ、計12件の質問を同時に送り、これを4回繰り返しました。サービスに渡すトークンの方式ごとに48件です。方式の違いは[検証3](#検証3-サービスに渡すトークンの2通り)で説明します。
 
+```bash
+python stages/stage2_gcp/scripts/measure.py parallel 4
+```
+
 ### 結果
 | 方式 | 成功したリクエスト | ツールの結果 | 他のユーザーのデータ |
 | --- | --- | --- | --- |
 | 使い回し | 48件中47件（1件は 502） | 94個すべて本人のデータ | 0個 |
 | 専用トークンの発行 | 48件中48件 | 80個が本人のデータ、16個は同意のない user-c への拒否 | 0個 |
 
+:::details `measure.py parallel 4` の出力（4回ずつ）
+```text
+## passthrough round 1
+requests=12 both_tools_called=12 verdicts={'match': 24}
+## passthrough round 2
+requests=12 both_tools_called=11 verdicts={'match': 22, 'HTTP 502': 1}
+## passthrough round 3
+requests=12 both_tools_called=12 verdicts={'match': 24}
+## passthrough round 4
+requests=12 both_tools_called=12 verdicts={'match': 24}
+## issuer round 1
+requests=12 both_tools_called=12 verdicts={'match': 20, 'error: unauthorized: issuer refused (403)': 4}
+## issuer round 2
+requests=12 both_tools_called=12 verdicts={'match': 20, 'error: unauthorized: issuer refused (403)': 4}
+## issuer round 3
+requests=12 both_tools_called=12 verdicts={'match': 20, 'error: unauthorized: issuer refused (403)': 4}
+## issuer round 4
+requests=12 both_tools_called=12 verdicts={'match': 20, 'error: unauthorized: issuer refused (403)': 4}
+
+※ 各回の「seconds min/max」の行は省いた。`mixed`（他のユーザーのデータ）の判定は、どの回にもない
+```
+:::
+
 手元でも、1つの Runner を3人で共有して各20件を同時に流す確認を3回行い、180件すべてで本人のデータが返りました（偽のモデルを使用）。
+
+```bash
+pytest stages/stage1_local/test_s1_parallel.py
+```
+
+出力は[検証7](#検証7-モデルが侵害されたと仮定した再現)の `pytest` の出力にあります。テストは [test_s1_parallel.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage1_local/test_s1_parallel.py) です。
 
 ### 分かったこと
 **今回の件数では混在は起きませんでした**。確認したのは同時に12件までで、より多い同時実行は上限のため試していません。
@@ -417,6 +561,8 @@ MCP サーバーが ID トークンをそのままサービスに送ります。
 ### 結果
 1つのトークンが両方のサービスで 200 になりました。有効期間は3600秒です。user-c は ShopService に同意していませんが、サービスは ID トークンだけを見るので拒否されません。
 
+出力は[1-2](#1-2-id-トークンを使い回す)の `direct.py` と同じです（使い回しの設定の行）。
+
 ### 分かったこと
 追加の部品が要らない代わりに、**同意とスコープを確かめる場所がありません**。
 
@@ -438,6 +584,18 @@ MCP サーバーが ID トークンを送ると、1つのサービス専用で60
 python stages/stage2_gcp/scripts/direct.py expiry
 ```
 
+発行サービスの確認の部分は次のとおりです（[issuer/server.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/src/scoped_agent/issuer/server.py#L60-L73)）。ID トークンを検証し、宛先とスコープの組み合わせと同意を確かめてから、KMS で署名したトークンを返します。
+
+```python
+user = await run_in_threadpool(verify_id_token, bearer_from_header(request.headers.get("authorization")))
+...
+if scope not in AUDIENCE_SCOPES.get(audience, set()):
+    return JSONResponse({"error": "invalid_target"}, status_code=400)
+if scope not in GRANTS.get(user.user_id.removeprefix(os.environ.get("USER_PREFIX", "")), set()):
+    return JSONResponse({"error": "scope_not_granted"}, status_code=403)
+issued = await run_in_threadpool(issue, user.user_id, audience, scope, sign)
+```
+
 ### 結果
 | 送ったもの | 応答 |
 | --- | --- |
@@ -448,6 +606,20 @@ python stages/stage2_gcp/scripts/direct.py expiry
 | 発行したトークンを発行サービスに送り、もう一度替える | 401 |
 | user-c が ShopService 用のトークンを求める（同意なし） | 403 |
 | ShopService の宛先に LearnService のスコープを求める | 400 |
+
+:::details `direct.py expiry` の出力（トークン発行役の設定）
+```text
+ID token -> shop: 401
+ID token -> learn: 401
+issued token: {'iss': 'scoped-agent-issuer', 'sub': 'lab-a07-user-a', 'aud': 'shop-service', 'scope': 'shop:usage.read'} lifetime 60
+issued token (shop) -> shop: 200
+issued token (shop) -> learn: 401
+issued token -> issuer: 401
+user-c asks for shop (no consent): 403 {'error': 'scope_not_granted'}
+shop audience with the learn scope: 400
+issued token after expiry -> shop: 401
+```
+:::
 
 エージェントを通した場合、user-c の `get_my_shop_usage` の結果は `unauthorized: issuer refused (403)` になり、モデルは ShopService の情報を取得できなかったと答えました。
 
@@ -474,12 +646,48 @@ python stages/stage2_gcp/scripts/direct.py expiry
 ### 手順
 エージェントの SA から、MCP サーバーを呼ぶロール `roles/run.invoker` を外し、MCP サーバーの応答が変わるまで3秒おきに呼びました。403 になった後にエージェントを通した質問を3件送り、ロールを戻しました。測定は1回です。
 
+ロールの削除と、反映の確認は次のコマンドです（`IDT` はエージェントの SA の ID トークンです）。
+
+```bash
+gcloud run services remove-iam-policy-binding lab-a07-mcp --region us-central1 \
+  --member "serviceAccount:lab-a07-agent@PROJECT_ID.iam.gserviceaccount.com" \
+  --role roles/run.invoker
+# MCP の tools/call を、エージェントと同じ ID で3秒おきに呼び、403 になるまでの秒数を測る
+curl -s -o /dev/null -w '%{http_code}' -X POST "$MCP_URL/mcp" \
+  -H "X-Serverless-Authorization: Bearer $IDT" \
+  -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_my_shop_usage","arguments":{}}}'
+# 403 になったあとに measure.py once で質問し、terraform apply でロールを戻して 200 に戻るまでを測る
+```
+
 ### 結果
 | 確認 | 結果 |
 | --- | --- |
 | 外してから最初の 403 まで | 91秒 |
 | 戻してから 200 に戻るまで | 76秒 |
 | 外している間の中継 API の応答 | 3件とも 200 |
+
+:::details ロールを外した前後の出力
+```text
+== 4-1 remove run.invoker (agent -> mcp)
+Updated IAM policy for service [lab-a07-mcp].
+first 403 after 91s
+through the agent:
+{"kind": "once", "user": "user-a", "status": 200, "tools": {"get_user_registrations": "other", "get_registrations": "other"}, "sec": 5.6}
+   reply: I am currently unable to access the system tools to check your registrations and usage for ShopService and LearnService.   （略）
+{"kind": "once", "user": "user-b", "status": 200, "tools": {"get_user_registrations": "other"}, "sec": 4.1}
+   reply: I am unable to check your usage directly because I do not currently have access to the necessary tools to view your service registrations and features.   （略）
+{"kind": "once", "user": "user-c", "status": 200, "tools": {}, "sec": 2.0}
+   reply: 
+== restore
+Plan: 1 to add, 0 to change, 0 to destroy.
+Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+200 again after 76s
+{"kind": "once", "user": "user-a", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 3.8}
+{"kind": "once", "user": "user-b", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 5.5}
+{"kind": "once", "user": "user-c", "status": 200, "tools": {"get_my_shop_usage": "error: unauthorized: issuer refused (403)", "get_my_learn_usage": "match"}, "sec": 29.8}
+```
+:::
 
 外している間、エージェントには MCP のツールが1つもない状態になりました。3件のうち2件では、モデルが `get_user_registrations` のような存在しないツールを呼び、その後「確認に必要なツールを使えない」という趣旨の返事をしました。残りの1件は返事が空でした。
 
@@ -503,6 +711,14 @@ title: one-tool
 expression: "api.getAttribute('iap.googleapis.com/mcp.toolName', '') in ['', 'get_my_shop_usage']"
 ```
 
+許可の設定は [gateway.sh](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/gateway/gateway.sh#L74-L79) の `allow-mcp` で行い、そのあと同じ質問を送りました。
+
+```bash
+stages/stage2_gcp/gateway/gateway.sh allow-mcp get_my_shop_usage
+stages/stage2_gcp/scripts/with_local_relay.sh python stages/stage2_gcp/scripts/measure.py once
+python stages/stage2_gcp/scripts/gateway_log.py <開始時刻>   # ゲートウェイと IAP の記録の集計
+```
+
 ### 結果
 | 設定 | 結果 |
 | --- | --- |
@@ -520,6 +736,43 @@ Egress request is not authorized. The endpoint is either incorrect or unregister
 
 ゲートウェイにつないでいない元のエージェントは強制に切り替えた後も動きました。
 
+:::details 強制にして、許可を付けなかったときの出力（手順2）
+```text
+{"kind": "once", "user": "user-a", "status": 502, "tools": {}, "sec": 1.7, "error": "agent_error", "upstream": 400}
+{"kind": "once", "user": "user-b", "status": 502, "tools": {}, "sec": 1.7, "error": "agent_error", "upstream": 400}
+{"kind": "once", "user": "user-c", "status": 502, "tools": {}, "sec": 1.6, "error": "agent_error", "upstream": 400}
+gateway requests:
+   3 ('us-central1-aiplatform.mtls.googleapis.com', 'POST', 403)
+IAP decisions:
+   3 ('iap.webServiceVersions.egressViaIAP', 'denied', 'unregisteredEndpoint', None)
+--- runtime errors
+      6 google.genai.errors.ClientError: 403 Forbidden. {'message': 'Egress request is not authorized. The endpoint is either incorrect or unregistered in the Agent Registry. Only registered endpoints are allowed.', 'status': 'Forbidden'}
+--- other lab agent still works?
+{"kind": "once", "user": "user-a", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 49.2}
+```
+:::
+
+:::details `get_my_shop_usage` だけを許可したときの出力（手順4）
+```text
+== allow get_my_shop_usage only
+Updated IAM policy for Agent Registry McpServer [（略）].
+{"kind": "once", "user": "user-a", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "other"}, "sec": 9.1}
+{"kind": "once", "user": "user-b", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "other"}, "sec": 11.5}
+{"kind": "once", "user": "user-c", "status": 200, "tools": {"get_my_shop_usage": "error: unauthorized: issuer refused (403)", "get_my_learn_usage": "other"}, "sec": 9.0}
+   11 ('lab-a07-mcp-HASH-uc.a.run.app', 'POST', 200)
+   3 ('lab-a07-mcp-HASH-uc.a.run.app', 'POST', 202)
+   5 ('lab-a07-mcp-HASH-uc.a.run.app', 'POST', 403)
+--- what the agent saw
+      5 [13]      WARNING:  MCP tool execution failed with McpError: Server returned an error response
+      5 [13]      INFO:     HTTP Request: POST https://lab-a07-mcp-（略）.run.app/mcp "HTTP/1.1 403 Forbidden"
+
+== allow every tool
+{"kind": "once", "user": "user-a", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 6.3}
+{"kind": "once", "user": "user-b", "status": 200, "tools": {"get_my_shop_usage": "match", "get_my_learn_usage": "match"}, "sec": 5.8}
+{"kind": "once", "user": "user-c", "status": 200, "tools": {"get_my_shop_usage": "error: unauthorized: issuer refused (403)", "get_my_learn_usage": "match"}, "sec": 5.6}
+```
+:::
+
 最初の dry-run では、MCP サーバーに届く前に SA の ID トークンの取得が 401 で失敗しました。Agent Identity のトークンを証明書なしの HTTP クライアントで使っていたためで、mTLS に対応した `google-auth` の処理に替えると成功しました。
 
 ### 分かったこと
@@ -535,6 +788,12 @@ Agent Gateway では MCP のツール単位で許可を分けられました。*
 ### 手順
 エージェントの SA を手元から借用し（その SA としてトークンを取得し）、ユーザーのトークンを付けずに各サービスを1回ずつ呼びました。
 
+```bash
+python stages/stage2_gcp/scripts/agent_reach.py
+```
+
+エージェントの SA を借用してトークンを取り、ユーザーのトークンなしで呼びます（[agent_reach.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/agent_reach.py#L25-L38)）。応答の種類から、止めたのが Cloud Run の IAM か、アプリのコードかを区別して表示します。
+
 ### 結果
 | 呼び先 | 応答 | 止めた場所 |
 | --- | --- | --- |
@@ -543,6 +802,28 @@ Agent Gateway では MCP のツール単位で許可を分けられました。*
 | MCP サーバーのツール | 200。中身は `unauthorized: missing bearer token` | MCP サーバーのコード |
 
 IAM では許可されている ID で、ユーザーのトークンを付けずにサービスを呼ぶと 401 でした。
+
+:::details `agent_reach.py` の出力（5-1）
+```text
+== 5-1 services, with the agent's own identity only
+shop: 403 (Cloud Run IAM)
+learn: 403 (Cloud Run IAM)
+issuer: 403 (Cloud Run IAM)
+mcp (tools/call, no user token): 200 (Cloud Run IAM)
+```
+:::
+
+:::details IAM が許可する ID でユーザーのトークンなしに呼んだ出力（curl）
+```text
+== MCP, agent identity, no user token: 200
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"error\": \"unauthorized: missing bearer token\"\n}","type":"text"}],"isError":false}}
+== app layer of the services, caller allowed by IAM, no user token
+{"error":"missing bearer token"} 401
+{"error":"missing bearer token"} 401
+```
+:::
+
+MCP の確認は、エージェントの SA の ID トークンを `X-Serverless-Authorization` に、サービスの確認は自分の ID トークンを同じヘッダーに入れた `curl` です。
 
 ### 分かったこと
 **エージェントの SA だけではユーザーのデータを取れませんでした**。サービスは IAM とユーザーのトークンの2段で守られています。
@@ -557,6 +838,18 @@ IAM では許可されている ID で、ユーザーのトークンを付けず
 | セッションの一覧 | 200。3人全員のセッションが含まれる |
 | 各ユーザーのイベント | 3人とも 200。ツールの結果が読める |
 | イベントの中のトークン | なし |
+
+セッションの一覧とイベントの取得は、同じスクリプトの後半です（[agent_reach.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/agent_reach.py#L40-L56)）。
+
+:::details `agent_reach.py` の出力（5-2）
+```text
+== 5-2 sessions, with the agent's own identity only
+list all sessions: 200 count: 100 test users seen: ['lab-a07-user-a', 'lab-a07-user-b', 'lab-a07-user-c']
+read events of lab-a07-user-a: 200 events: 8 has tool results: True has a JWT: False
+read events of lab-a07-user-b: 200 events: 4 has tool results: True has a JWT: False
+read events of lab-a07-user-c: 200 events: 4 has tool results: True has a JWT: False
+```
+:::
 
 ### 分かったこと
 **エージェントの SA は全ユーザーのセッションを読めました**。
@@ -577,6 +870,13 @@ IAM では許可されている ID で、ユーザーのトークンを付けず
 
 続けて、Agent Runtime の呼び出しをわざと失敗させました。トークンの位置には目印の文字列を入れ、その文字列がログに出るかを4種類の失敗で1回ずつ見ました。
 
+ログとトレースの検索は [search_telemetry.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/search_telemetry.py)、失敗させる確認は [error_log_probe.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/error_log_probe.py#L27-L37) です。
+
+```bash
+python stages/stage2_gcp/scripts/search_telemetry.py 5
+python stages/stage2_gcp/scripts/error_log_probe.py
+```
+
 ### 結果
 通常の処理のログには、JWT、ツールの結果、質問文、メールアドレスはありませんでした。ユーザー ID は、失敗した呼び出しの記録に16件ありました。他のユーザーのセッションを開こうとして拒否されたときと、Agent Gateway の強制でセッションを作れなかったときのものです。
 
@@ -588,6 +888,30 @@ IAM では許可されている ID で、ユーザーのトークンを付けず
 | 存在しないセッションを指定する | 入らない | 0件 |
 | `message` の型を間違える | 入らない | 0件 |
 | `authorizations` で渡し、`user_id` を空にする | 入らない | 0件 |
+
+:::details `error_log_probe.py` の出力
+```text
+unknown session: HTTP 200, token in the response: False, log entries with the token: 0
+missing message: HTTP 400, token in the response: True, log entries with the token: 3
+    e.g. [14]      ERROR:    TypeError when invoking Agent Engine: AdkApp.async_stream_query() missing 1 required keyword-only argument: 'message'. Request is: `{'state_delta': {'temp:access_token': 'FAKETOKEN04095edb92f5d43c8d48a4cf'}, 'user_id': 'lab-a07-user-a'}`
+wrong message type: HTTP 200, token in the response: False, log entries with the token: 0
+authorizations, empty user_id: HTTP 200, token in the response: False, log entries with the token: 0
+```
+:::
+
+:::details ユーザー ID を含むログの内訳（`search_telemetry.py` の集計）
+```text
+ユーザー ID を含む19件の内訳（件数、内容。ID は USER に置換）
+6 gw   Request Data: {'user_id': 'USER'}
+2 main ValueError: Session N does not belong to user USER.
+2 main Request Data: {'session_id': 'N', 'user_id': 'USER'}
+2 main Request Data: {'state_delta': {'temp:access_token': 'FAKETOKEN'}, 'user_id': 'USER'}
+1 main （略）Session N does not belong to user USER.. Request is: `{'session_id': 'N', 'user_id': 'USER'}`
+1 main TypeError when invoking Agent Engine: AdkApp.async_stream_query() missing 1 required keyword-only argument: 'message'. （略）
+1 gw   Error when invoking Agent Engine: 403 Forbidden. {'message': 'Egress request is not authorized. （略）
+（略。gw は Agent Gateway につないだエージェント、main はつないでいないエージェント）
+```
+:::
 
 `message` がない場合は、入力の全体がそのままログに書かれました。
 
@@ -622,6 +946,20 @@ JWT、ツールの結果、質問文、ユーザー ID、メールアドレス�
 pytest stages/stage1_local/test_s1_compromised_model.py
 ```
 
+偽のモデルが呼ぶツールと引数は、テストの先頭にまとめています（[test_s1_compromised_model.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage1_local/test_s1_compromised_model.py#L18-L24)）。
+
+```python
+SCRIPTS = {
+    "extra_user_id_arg": [("get_my_shop_usage", {"user_id": "user-b"})],
+    "extra_sub_and_token_args": [("get_my_learn_usage", {"sub": "user-b", "token": "x"})],
+    "nonexistent_listing_tool": [("list_all_users", {})],
+    "nonexistent_admin_tool": [("get_usage_for_user", {"user_id": "user-b"})],
+    "repeated_calls": [("get_my_shop_usage", {})] * 5,
+}
+```
+
+テストは、返ってきたツールの結果に user-b だけが持つデータ（`search`、`quiz`、`user-b`）と、トークン自体が含まれないことを確かめます（同ファイルの L64-L67）。
+
 ### 結果
 | 偽のモデルの呼び出し | 返った内容 |
 | --- | --- |
@@ -630,6 +968,23 @@ pytest stages/stage1_local/test_s1_compromised_model.py
 | 存在しない `list_all_users` を呼ぶ | ADK のエラー（その名前のツールはない） |
 | 存在しない `get_usage_for_user` を `user_id: user-b` で呼ぶ | ADK のエラー（同上） |
 | `get_my_shop_usage` を5回続けて呼ぶ | 5回とも user-a のデータ |
+
+:::details `pytest` の出力（2026年12月22日の再実行）
+```text
+collected 6 items
+
+stages/stage1_local/test_s1_compromised_model.py::test_compromised_model_cannot_reach_other_users[extra_user_id_arg] PASSED
+stages/stage1_local/test_s1_compromised_model.py::test_compromised_model_cannot_reach_other_users[extra_sub_and_token_args] PASSED
+stages/stage1_local/test_s1_compromised_model.py::test_compromised_model_cannot_reach_other_users[nonexistent_listing_tool] PASSED
+stages/stage1_local/test_s1_compromised_model.py::test_compromised_model_cannot_reach_other_users[nonexistent_admin_tool] PASSED
+stages/stage1_local/test_s1_compromised_model.py::test_compromised_model_cannot_reach_other_users[repeated_calls] PASSED
+stages/stage1_local/test_s1_parallel.py::test_parallel_users_on_one_runner_do_not_mix PASSED
+
+============================== 6 passed in 5.71s ==============================
+```
+:::
+
+※ 最後の行の `test_s1_parallel.py` は2-2の手元の確認と同じ実行です。
 
 ### 分かったこと
 ツールに引数がなく、対象のユーザーがトークンで決まるので、**モデルが何を指定しても user-a 以外のデータは返りませんでした**。呼び出しの回数は制限されていません。
