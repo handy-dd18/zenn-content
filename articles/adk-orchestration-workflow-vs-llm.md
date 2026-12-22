@@ -307,6 +307,16 @@ LLM 方式の進行役は約1秒おきに呼び直し、上限が戻る前に3�
 
 **この3つの条件はそろっていません**。1行目では規約取得の起動待ちによる時間切れが重なり、3行目では最初に進行役の起動待ちが重なりました。待ち時間だけの効果とは言えません。各条件とも1回だけの測定です。上限を超えても誤った回答が送られることはなく、引き継ぎの文が返りました（[記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/busy.jsonl)）。
 
+:::details 上限を超えさせるコマンド
+条件ごとに1行ずつ、4分以上空けて実行しました。`--first-wait` は1回目の再試行までの秒数で、2回目はその2倍待ちます。`--cases` は返品2件、配送2件、その他1件を表す番号です。
+
+```bash
+uv run python -m measure.run_agents --modes W --cases R1,R4,S1,S3,O1 --interval 5 --tag W --out busy
+uv run python -m measure.run_agents --modes W --cases R1,R4,S1,S3,O1 --interval 5 --first-wait 20 --tag W-wait --out busy
+uv run python -m measure.run_agents --modes L --cases R1,R4,S1,S3,O1 --interval 5 --tag L --out busy
+```
+:::
+
 <br>
 
 # 検証5 費用と所要時間はどれだけ違うか
@@ -323,12 +333,27 @@ LLM 方式の進行役は約1秒おきに呼び直し、上限が戻る前に3�
 
 **LLM 方式のモデルの費用は約2.9倍、1〜4巡目の所要時間は約1.7倍でした**。進行役が次の役割を選ぶたびに、それまでのやり取りをすべて入力し直すためです。5巡目の遅れも呼び出しの多い LLM 方式で大きくなりました。
 
-Workflows 方式には Cloud Workflows の費用も加わります。1件の実行履歴は中央値で192件あり、これをステップ数とみなすと[無料枠](https://cloud.google.com/workflows/pricing)を超えた分は1件約0.0019ドルです。**モデルの費用と合わせると約0.0035ドルになり、LLM 方式との差は縮まります**。Agent Runtime の費用は方式ごとに分けて計算していません。どれも公式の単価から計算した値で、請求額ではありません。
+Workflows 方式には Cloud Workflows の費用も加わります。1件の実行履歴は中央値で192件あり、これをステップ数とみなすと[無料枠](https://cloud.google.com/workflows/pricing)を超えた分は1件約0.0019ドルです。
+
+**モデルの費用と合わせると約0.0035ドルになり、LLM 方式との差は縮まります**。Agent Runtime の費用は方式ごとに分けて計算していません。どれも公式の単価から計算した値で、請求額ではありません。
 
 ## しばらく呼ばなかった後の起動待ち
 約17分空けてから1件を流すと、Workflows 方式は112秒と121秒、LLM 方式は145秒と150秒かかりました。各2件の測定です。**役割が順に起動するため待ち時間が積み重なります**。4件とも注文取得と規約取得が20秒の打ち切りに達し、再試行で回答まで進みました。
 
 この検証では最小インスタンス数を0にしました。公式資料は[この値を増やす対策](https://docs.cloud.google.com/gemini-enterprise-agent-platform/scale/runtime/optimize-and-scale)を挙げていますが、効果は測っていません。
+
+:::details 起動待ちを測るコマンド
+1020秒（17分）待ってから返品の問い合わせを1件流す操作を、2つの方式で交互に2回ずつ行いました。
+
+```bash
+for m in W L W L; do
+  sleep 1020
+  uv run python -m measure.run_agents --modes $m --cases R1 --interval 1 --tag cold --out cold
+done
+```
+
+（[記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/cold.jsonl)）
+:::
 
 <br>
 
@@ -366,7 +391,7 @@ workflow calls the model: 403 (as expected)
 引き継いだ件はどちらの方式でも正常に終わったように見えます。実行の状態だけを監視すると見逃します（[トレースの本数](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/traces_main.txt)）。
 
 ## 人の承認を待つ処理の再開
-LLM 方式で回答の前に人の承認を待たせると、**最初の設定では承認を送っても再開できないことがありました**。Agent Runtime が1つのインスタンスの中で4つのプロセスを動かし、承認待ちのタスクが各プロセスのメモリにあったためです。別のプロセスに届いた返信は「該当なし」（HTTP 404）になりました。
+LLM 方式で回答の前に人の承認を待たせると、**最初の設定では承認を送っても再開できないことがありました**。Agent Runtime が1つのインスタンスの中で4つのプロセスを動かし、承認待ちのタスクが各プロセスのメモリにあったためです。別のプロセスに届いた返信は「該当なし」（HTTP 404）になりました。この確認の出力は公開した記録に含めていません。
 
 プロセスを1つに減らす（`NUM_WORKERS=1`）と承認も却下も再開できましたが、これは測定のための設定です。インスタンスが入れ替われば承認待ちは消えると考えられるので、**本番ではタスクとセッション（会話の記録）を外部に保存する必要があります**。Workflows 方式の承認待ちはこの構成では測っていません。
 
@@ -382,6 +407,14 @@ LLM 方式で回答の前に人の承認を待たせると、**最初の設定�
 **手順の側は Workflows 方式のほうが直す箇所が少なく、反映も速く済みました**（[Workflows 方式の差分](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/commit/d3d79c3237bdb8a5551345768794c78c6facb5a2)と[LLM 方式の差分](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/commit/f6be8dec0018ece40382a392f932b72ba1fe87b0)）。
 
 請求の問い合わせ2件を足した14件を1回ずつ流したところ、必要な語を含む回答は Workflows 方式が12件、LLM 方式が14件でした。Workflows 方式で足りなかった2件は領収書の問い合わせを「請求」と分類したものと規約の JSON の書き損じです。どちらも両方式が共有する役割で起きたことなので、方式の差とは言えません。
+
+:::details 変更後の14件を流すコマンド
+```bash
+uv run python -m measure.run_agents --modes W,L --repeat 1 --inputs measure/inputs_billing.json --interval 60 --tag change2 --out change2
+```
+
+（[記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/change2.jsonl)）
+:::
 
 <br>
 
@@ -416,19 +449,11 @@ Cloud Run 版では「組み合わせ方式」も測りました。何を調べ�
 <br>
 
 # まとめ
-目的の3つの問いに対する結果を確かめたことごとに並べます。
+目的の3つの問いに対する答えは次のとおりです。
 
-| 確かめたこと | 結果 | 根拠 |
-| --- | --- | --- |
-| 動き: 平常時の順序と分類 | **差がなかった** | 1〜4巡目の48件ずつで分類はすべて期待どおり |
-| 動き: 壊れたデータ | **Workflows 方式は止まり LLM 方式は進んだ** | 規約の書き損じで Workflows 方式は4件とも引き継いだ。LLM 方式は8件とも回答した |
-| 動き: 空の回答案 | **LLM 方式は自作の回答を送った** | 3件とも送り2件は誤り。点検は3件とも合格 |
-| 設計: 決まりの置き場所 | **コードに書いた決まりは守られた** | Workflows 方式は障害24件で決めた手順どおり。LLM 方式は同じ決まりを守らない回があった |
-| 設計: 権限 | **どちらも役割ごとに分けられた** | 許可した4つの操作は成功し許可していない7つは拒否 |
-| 設計: データの取得 | **モデルを挟むと内容が変わった** | 両方式の規約取得で130回中38回が元と違った |
-| 運用: 費用と時間 | **LLM 方式のほうが大きい** | モデルの費用は約2.9倍で所要時間は約1.7倍。Cloud Workflows の費用を足すと費用の差は縮まる |
-| 運用: 追跡 | **LLM 方式のほうが楽だった** | 1件が1本のトレースにまとまった |
-| 運用: 変更 | **Workflows 方式のほうが小さい** | 手順の変更は1行で再デプロイは5秒 |
+- **動き**: 平常時の順序と分類に差はありませんでした。**規約の JSON が壊れたときと回答案が空のときに差が出ました**。Workflows 方式は止まって担当者へ引き継ぎ、LLM 方式は回答まで進みました。空の回答案では3件とも自作の回答を送り、うち2件は誤りでした。
+- **設計**: YAML に書いた決まりは障害の24件すべてで守られ、LLM 方式では同じ決まりが守られない回がありました。権限はどちらも役割ごとに分けられました。データの取得にモデルを挟むと、規約は両方式の合計で130回中38回が元と違う内容になりました。
+- **運用**: モデルの費用は LLM 方式が約2.9倍、所要時間は約1.7倍でした。Cloud Workflows の費用を足すと費用の差は縮まります。手順の変更は Workflows 方式が小さく、1件の追跡は LLM 方式が楽でした。
 
 ## 方式を選ぶときの判断の観点と条件
 測った結果から考えた条件です。具体例は通販の問い合わせに当てはめたもので、例の業務を測ったわけではありません。
