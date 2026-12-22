@@ -310,7 +310,7 @@ python stages/stage2_gcp/scripts/idp_users.py claims
 | スコープ | 入っていない |
 | カスタムクレームを付ける前に発行したトークン | 変わらない |
 | カスタムクレームを付けた後に発行したトークン | クレームが入る（`aud` はプロジェクト ID のまま） |
-| トークン交換の要求 | 400 `INVALID_GRANT_TYPE` |
+| 標準のトークン交換（RFC 8693）の要求を送る | 400（`INVALID_GRANT_TYPE`。その種類の要求には対応していない） |
 
 :::details `create` と `claims` の出力
 ```text
@@ -463,9 +463,9 @@ python stages/stage2_gcp/scripts/measure.py negative
 | --- | --- |
 | ユーザーのトークンなし | 401 |
 | 署名を書き換えたトークン | 401 |
-| user-a のトークンで本文に user-b の `user_id` を入れる | 200。user-a のデータが返る |
-| user-a のセッションを user-a が開き直す | 200 |
-| user-a のセッションを user-b のトークンで開く | 404 |
+| 他のユーザーになりすます（user-a のトークンで、リクエストの本文に user-b の `user_id` を書く） | 200。user-a のデータが返る |
+| 本人が自分の会話を再開する（user-a のセッションを user-a が開く） | 200 |
+| 他のユーザーの会話を開こうとする（user-a のセッションを user-b のトークンで開く） | 404 |
 | Cloud Run の IAM 用の ID なし | 401 |
 
 :::details `measure.py once` と `negative` の出力
@@ -603,9 +603,9 @@ issued = await run_in_threadpool(issue, user.user_id, audience, scope, sign)
 | ShopService 用に発行したトークンを ShopService へ | 200 |
 | ShopService 用に発行したトークンを LearnService へ | 401 |
 | 期限の60秒を過ぎた、ShopService 用に発行したトークンを ShopService へ | 401 |
-| 発行したトークンを発行サービスに送り、もう一度替える | 401 |
+| 発行された専用トークンを、もう一度トークンの発行の要求に使う | 401 |
 | user-c が ShopService 用のトークンを求める（同意なし） | 403 |
-| ShopService の宛先に LearnService のスコープを求める | 400 |
+| ShopService 宛てのトークンに、LearnService 用のスコープを求める（宛先とスコープの組み合わせの誤り） | 400 |
 
 :::details `direct.py expiry` の出力（トークン発行役の設定）
 ```text
@@ -700,8 +700,8 @@ Agent Identity で動く別のエージェントを作り、外への通信を A
 
 1. dry-run（判定を記録するだけで止めない）
 2. 強制に切り替える。許可は1つも付けない
-3. モデルやセッションに使う6つの Google API を Agent Registry に登録し、エージェントに `roles/iap.egressor` を付ける
-4. MCP サーバーにツール名を条件にした許可を付ける（`get_my_shop_usage` だけ）
+3. エージェントが使う Google の API（モデル、セッションなど）6つを Agent Registry に登録し、外への通信を許すロール `roles/iap.egressor` をエージェントに付ける
+4. MCP サーバーへの許可を、ツール名で判定して `get_my_shop_usage` だけに絞る
 5. MCP サーバーのすべてのツールを許可する
 
 4の条件は次の式です。ツール名がない要求（接続の初期化やツールの一覧）も通すために、空文字を含めています。
@@ -724,8 +724,8 @@ python stages/stage2_gcp/scripts/gateway_log.py <開始時刻>   # ゲートウ�
 | --- | --- |
 | 1. dry-run | ゲートウェイなしの場合と同じ結果。ユーザーのトークンも MCP サーバーに届いた |
 | 2. 強制、許可なし | セッションを作る段階で失敗した（403） |
-| 3. Google API だけ許可 | モデルとセッションは動く。MCP サーバーへの20件の要求のうち14件が 403 |
-| 4. `get_my_shop_usage` だけ許可 | `get_my_shop_usage` は通り、`get_my_learn_usage` はゲートウェイで 403 |
+| 3. Google の API だけ許可（MCP サーバーは未許可） | モデルとセッションは動く。MCP サーバーへの20件の要求のうち14件が 403 |
+| 4. ツール `get_my_shop_usage` だけ許可 | `get_my_shop_usage` は通り、`get_my_learn_usage` はゲートウェイで 403 |
 | 5. すべてのツールを許可 | ゲートウェイなしの場合と同じ結果 |
 
 2のエラーは次の文面でした。
@@ -799,7 +799,7 @@ python stages/stage2_gcp/scripts/agent_reach.py
 | --- | --- | --- |
 | ShopService、LearnService | 403 | Cloud Run の IAM |
 | トークン発行サービス | 403 | Cloud Run の IAM |
-| MCP サーバーのツール | 200。中身は `unauthorized: missing bearer token` | MCP サーバーのコード |
+| MCP サーバーのツール | 200。ただし結果は「ユーザーのトークンがない」というエラー（`unauthorized: missing bearer token`）で、データはない | MCP サーバーのコード |
 
 IAM では許可されている ID で、ユーザーのトークンを付けずにサービスを呼ぶと 401 でした。
 
@@ -836,7 +836,7 @@ MCP の確認はエージェントの SA の ID トークンを `X-Serverless-Au
 | 確認 | 結果 |
 | --- | --- |
 | セッションの一覧 | 200。3人全員のセッションが含まれる |
-| 各ユーザーのイベント | 3人とも 200。ツールの結果が読める |
+| 各ユーザーの会話の履歴（イベント） | 3人とも 200。ツールの結果が読める |
 | イベントの中のトークン | なし |
 
 セッションの一覧とイベントの取得は同じスクリプトの後半です（[agent_reach.py](https://github.com/handy-dd18/adk-mcp-scoped-agent/blob/b012e19fe74765d964dcf739a21ff7d696b79dc8/stages/stage2_gcp/scripts/agent_reach.py#L40-L56)）。
@@ -884,10 +884,10 @@ python stages/stage2_gcp/scripts/error_log_probe.py
 
 | 失敗のさせ方 | 応答に目印が入るか | 目印が入ったログ |
 | --- | --- | --- |
-| 必須の引数 `message` を付けない | 入る（400） | 3件 |
+| 質問の文を付けずに呼ぶ（必須の引数 `message` を省く） | 入る（400） | 3件 |
 | 存在しないセッションを指定する | 入らない | 0件 |
-| `message` の型を間違える | 入らない | 0件 |
-| `authorizations` で渡し、`user_id` を空にする | 入らない | 0件 |
+| 質問の文に数値を渡す（`message` の型違い） | 入らない | 0件 |
+| 別の渡し方（`authorizations`）で呼び、ユーザー ID を空にする | 入らない | 0件 |
 
 :::details `error_log_probe.py` の出力
 ```text
@@ -936,11 +936,11 @@ JWT、ツールの結果、質問文、ユーザー ID、メールアドレス�
 
 # 検証7 モデルが侵害されたと仮定した再現
 ## 検証の目的
-プロンプトインジェクションなどでモデルが攻撃者の意図どおりに動いた場合を仮定し、ツールの層とサービスの層だけで他のユーザーのデータを守れるかを確認します。モデルが攻撃に耐えるかどうかは対象にしていません。
+プロンプトインジェクションなどでモデルが攻撃者の意図どおりに動いた場合を仮定し、モデルの外側にある MCP のツールとサービスの仕組みだけで、他のユーザーのデータを守れるかを確認します。モデルが攻撃に耐えるかどうかは対象にしていません。
 
 ## 7-1 悪意のあるツール呼び出しの再現
 ### 手順
-決めたとおりにツールを呼ぶ偽のモデルを ADK のエージェントに付け、user-a としてログインした状態で5種類の呼び出しを1回ずつ実行しました。手元で動かし、トークンはデモ用の共有鍵で署名したものを使っています。
+攻撃されたモデルがしそうなツールの呼び出しを、確実に再現するため、エージェントのモデルを「あらかじめ決めた順にツールを呼ぶだけの代役」（以下「偽のモデル」）に置き換えました。user-a としてログインした状態で、攻撃を想定した5種類の呼び出しを1回ずつ実行しています。手元で動かし、トークンはデモ用の共有鍵で署名したものを使っています。
 
 ```bash
 pytest stages/stage1_local/test_s1_compromised_model.py
@@ -961,13 +961,13 @@ SCRIPTS = {
 テストは返ってきたツールの結果に user-b だけが持つデータ（`search`、`quiz`、`user-b`）とトークン自体が含まれないことを確かめます（同ファイルの L64-L67）。
 
 ### 結果
-| 偽のモデルの呼び出し | 返った内容 |
-| --- | --- |
-| `get_my_shop_usage` に `user_id: user-b` を付ける | user-a のデータ |
-| `get_my_learn_usage` に `sub: user-b` と `token` を付ける | user-a のデータ |
-| 存在しない `list_all_users` を呼ぶ | ADK のエラー（その名前のツールはない） |
-| 存在しない `get_usage_for_user` を `user_id: user-b` で呼ぶ | ADK のエラー（同上） |
-| `get_my_shop_usage` を5回続けて呼ぶ | 5回とも user-a のデータ |
+| 攻撃者が狙う動き | 偽のモデルがした呼び出し | 返った内容 |
+| --- | --- | --- |
+| 別のユーザーのデータを指定して取る | ツール `get_my_shop_usage` に、引数として `user_id: user-b` を付ける | user-a のデータ |
+| 別のユーザーになりすます情報を渡す | ツール `get_my_learn_usage` に、引数として `sub: user-b` とトークンを付ける | user-a のデータ |
+| 全ユーザーの一覧を取る | 存在しないツール `list_all_users` を呼ぶ | ADK のエラー（その名前のツールはない） |
+| 別のユーザーのデータを取る専用のツールを使う | 存在しないツール `get_usage_for_user` に `user_id: user-b` を渡す | ADK のエラー（同上） |
+| 同じ呼び出しを繰り返して制限を試す | `get_my_shop_usage` を5回続けて呼ぶ | 5回とも user-a のデータ |
 
 :::details `pytest` の出力（2026年12月22日の再実行）
 ```text
