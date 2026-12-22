@@ -172,7 +172,7 @@ flowchart LR
 MCP の仕様には、HTTP で動く MCP サーバーの認可の決まりがあります（[Authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization) と [Security Best Practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)）。
 
 ### 仕様の要点
-| 論点 | 仕様の内容 |
+| 項目 | 仕様の内容 |
 | --- | --- |
 | 位置づけ | 認可は任意（OPTIONAL）。HTTP ベースの転送では準拠すべき（SHOULD）、STDIO では従わず環境から資格情報を取る（SHOULD NOT） |
 | 役割 | MCP サーバーは OAuth 2.1 の「リソースサーバー」で、トークンを確かめて保護されたデータを返す側。MCP クライアントは OAuth クライアントで、ログインとトークンの発行は別の「認可サーバー」が担う |
@@ -209,7 +209,7 @@ flowchart LR
   mcp -->|"⑥ 3-1 の使い回しはそのまま送る<br>3-2 は専用のトークンを発行してもらって送る"| svc["サービス"]
 ```
 
-| 論点 | 仕様の標準の形 | この記事の構成 |
+| 項目 | 仕様の標準の形 | この記事の構成 |
 | --- | --- | --- |
 | トークンの取り方 | MCP クライアントが認可サーバーと OAuth のやり取りをして取る | ユーザーがスクリプトで Identity Platform にログインして取る。MCP クライアントの OAuth のやり取りはない |
 | トークンの宛先 | MCP サーバー宛て（`resource` パラメータで指定） | プロジェクト ID。MCP サーバー宛てではない（[1-1](#1-1-id-トークンのクレーム)） |
