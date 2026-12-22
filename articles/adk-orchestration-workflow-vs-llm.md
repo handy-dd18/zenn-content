@@ -123,7 +123,7 @@ L の結果は指示文の書き方に左右されるため、次の3つの条�
 temperature は LLM の出力のばらつきを調整する値です。0 にしたのは進行役だけです。
 
 :::details W の手順の定義と L の指示文（抜粋）
-W の並列呼び出しと再試行です。
+W の並列呼び出しと再試行です。並列に呼ぶもう一方の規約の取得は省いています。
 
 ```yaml
 - order_and_policy:
@@ -145,7 +145,7 @@ retry:
   backoff: {initial_delay: 1, max_delay: 4, multiplier: 2}
 ```
 
-（[`main.yaml`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/workflow/main.yaml#L98-L116)）
+（`main.yaml` の[並列呼び出し](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/workflow/main.yaml#L31-L47)と[再試行](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/workflow/main.yaml#L98-L116)）
 
 L の指示文で同じ内容を伝える部分です。
 
@@ -166,7 +166,7 @@ L の指示文で同じ内容を伝える部分です。
 :::
 
 ## 計測の方法
-共通のステップは、呼ばれた順番、試行回数、入力、出力、トークン数を記録します。W と L を同じ場所で記録するので手順をそのまま比べられます。回答の正誤は必要な語が含まれるかを正規表現で判定しました。
+共通のステップは、呼ばれた順番、試行回数、入力、出力、トークン数を記録します。W と L を同じ場所で記録するので手順をそのまま比べられます。回答の正誤は必要な語の有無と誤った語の有無を正規表現で判定しました。
 
 問い合わせは12件です。内訳は返品4件、配送3件、その他3件、返品と配送の両方に読めるもの1件、注文番号がないもの1件です。W と L ではそれぞれ10回、L-min と L-t0 では5回ずつ繰り返しました。
 
@@ -354,7 +354,7 @@ W には Workflows の費用も加わります。1件の実行履歴は中央値
 | 分岐の理由 | 実行履歴で通った条件が分かる | 記録されない |
 | 必要な準備 | なし | トレースの設定 |
 
-W では実行履歴に失敗したステップとエラーが残っていました。次は F6 の履歴の1行です。
+W では実行履歴に失敗したステップとエラーが残っていました。次は切れた規約（F6）の[履歴](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/observability/W_F6_steps.txt)の1行です。
 
 ```text
 33 call_step post.try STEP_CALL STATE_FAILED {"message": "ValueError: JSON parse error: unexpected EOF", "tags": ["ValueError"]}
@@ -389,10 +389,17 @@ L の F6 はログではすべて HTTP 200（成功）でした。切れたデ�
 | 分類に「請求」を足す | +1 −1 | +4 −4 |
 | 返金を含む回答の前に人の承認を足す | +16 −2 | +83 −14 |
 
-承認の追加で L の行数が多いのは、承認を待つ間に処理を中断し、後から再開する部分を Python で書いたためです。W では通知を待つコールバックのステップを足しました。
+承認の追加で L の行数が多いのは、承認を待つ間に処理を中断し、後から再開する部分を Python で書いたためです。W では通知を待つコールバックのステップを足しました。承認の追加の差分は [W](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/commit/c54557e00090fa34495c1c8c8fed15ca67da513e) と [L](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/commit/946b56786ef4da70eef37ed5a875d0111bb7d47a) で見られます。
 
 ## 変更していない部分への影響
-変更のたびに全件を3回ずつ流し直しました。必要な事実を含む回答は W が120件中118件、L が120件中117件でした。W は120件すべてが手順どおりでしたが、L では3件で最終回答が壊れました。
+変更のたびに全件を3回ずつ流し直しました。「請求」を足した後は請求の問い合わせ2件も加えています。
+
+```bash
+# 承認を足した L に14件を3回ずつ流す（承認を求められたら承認する）
+uv run python -m measure.run --mode L --repeat 3 --inputs measure/inputs_billing.json --approve yes --out results/change3_L.jsonl
+```
+
+必要な事実を含む回答は W が120件中118件、L が120件中117件でした。W は120件すべてが手順どおりでしたが、L では3件で最終回答が壊れました。
 
 | 加えた変更 | 問い合わせ | 利用者に返った文 |
 | --- | --- | --- |
@@ -417,7 +424,7 @@ W にも誤りはありました。最初の YAML では1つのステップに `
 | L（メモリ） | 消えた（承認を送ると該当なしの HTTP 404） |
 | L（SQLite のファイル） | プロセスを終了しても再開できた（手元で1件） |
 
-W の待ち時間は最長で約28分でした。SQLite の確認では決まった応答を返す代わりのモデルを使っています。L が使ったメモリ内のセッションは、[公式資料](https://adk.dev/sessions/session/)にも再起動で失われると書かれています。Cloud Run で L の承認待ちを残すには外部の保存先が必要ですが、この検証では作っていません。
+W の待ち時間は最長で約28分でした（[応答の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/06beeea7733fbf525fa9af1101ea182c86f9598f/results/approval_restart_W.txt)）。SQLite の確認では決まった応答を返す代わりのモデルを使っています。L が使ったメモリ内のセッションは、[公式資料](https://adk.dev/sessions/session/)にも再起動で失われると書かれています。Cloud Run で L の承認待ちを残すには外部の保存先が必要ですが、この検証では作っていません。
 
 <br>
 
