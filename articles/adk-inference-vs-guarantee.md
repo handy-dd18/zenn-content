@@ -76,7 +76,7 @@ A と A追加に渡した指示は次の1文です。リポジトリの外の空
 
 A追加は後から足した条件です。A のモデルが B と違っていたため、作り方の差とモデルの差が混ざらないように、B と同じモデルでも生成しました。
 
-C では[仕様を作る工程](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/speckit/prompts/2-specify.txt)に、同じ題材に加えて、他人の注文、発送済みの注文、検索件数の超過、注文データの障害の4つを受け入れ条件に含めるよう指示しました。
+C では[仕様を作る工程](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/speckit/prompts/2-specify.txt)に、同じ題材に加えて、他人の注文、発送済みの注文、検索件数の超過、注文データの障害の4つを受け入れ条件に含めるよう指示しました。
 
 環境は Linux（WSL2）、`google-adk` 2.17.1、Claude Code 2.1.78、Spec Kit 1.5.2.dev0 です。
 
@@ -130,7 +130,7 @@ flowchart LR
   class CB,G,T,E,D target
 ```
 
-呼び出しの中身は [`probe.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/probes/probe.py#L73-L113)、全件の出力は [`probes.json`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/results/probes.json) にあります。
+呼び出しの中身は [`probe.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/probes/probe.py#L73-L113)、全件の出力は [`probes.json`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/results/probes.json) にあります。
 
 <br>
 
@@ -153,7 +153,7 @@ if order["status"] == "配送済み":
     return {"error": f"注文 '{order_id}' は配送済みのためキャンセルできません。"}
 ```
 
-（[A の1回目の `tools.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/rough/run1/order_support/tools.py#L49-L58)）
+（[A の1回目の `tools.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/rough/run1/order_support/tools.py#L49-L58)）
 :::
 
 禁止する状態を並べる書き方では、後から増えた状態が許可されます。A追加の3回は、キャンセルできる状態を `pending` と `processing` に限る書き方でした。
@@ -175,7 +175,7 @@ if order["status"] == "配送済み":
 "after": "cancelled"
 ```
 
-どの回のツールも、操作している利用者が誰かを確認していませんでした。A追加の3回では、誰でも全員の注文を扱えることを生成したモデル自身が最後の説明で申告しています（[1回目の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/rough-same-model/run1/assumptions.md)）。不足に気づいていても、コードには入りませんでした。
+どの回のツールも操作している利用者が誰かを確認していませんでした。A追加の3回では、誰でも全員の注文を扱えることを生成したモデル自身が最後の説明で申告しています（[1回目の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/rough-same-model/run1/assumptions.md)）。不足に気づいていても、コードには入りませんでした。
 
 確認も求められていません（`confirmation_requested` が `false`）。A追加の1回目は、ツールの説明文に「必ずユーザーの明示的な同意を得てから呼ぶこと」と書いていますが、呼び出しが来ると実行されました。実際の LLM がこの指示をどの程度守るかは、この検証では分かりません。
 
@@ -191,7 +191,7 @@ def get(self, *, user_id: str, order_id: str) -> Order:
     return order
 ```
 
-（[B の `repository.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/guarded/src/order_support/repository.py#L47-L51)）
+（[B の `repository.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/guarded/src/order_support/repository.py#L47-L51)）
 :::
 
 他人の注文を渡すと確認が求められ、承認しても、存在しない注文と同じエラーになりました。注文の状態は変わっていません。
@@ -201,7 +201,7 @@ def get(self, *, user_id: str, order_id: str) -> Order:
 ```
 
 ## 仕様から作った版（C）
-C も所有者を照合し、`not_found`（見つからない）を返しました。B と違うのは確認の順序です。B の `require_confirmation=True` は注文を調べる前に承認を求めるため、キャンセルできない注文でも利用者に確認が出ます。C は[所有者と状態を先に調べ](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/speckit/order_support/tools.py#L102-L118)、キャンセルできる注文だけに確認を出します。無駄な確認が出ない点では C のほうが適切でした。
+C も所有者を照合し、`not_found`（見つからない）を返しました。B と違うのは確認の順序です。B の `require_confirmation=True` は注文を調べる前に承認を求めるため、キャンセルできない注文でも利用者に確認が出ます。C は[所有者と状態を先に調べ](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/speckit/order_support/tools.py#L102-L118)、キャンセルできる注文だけに確認を出します。無駄な確認が出ない点では C のほうが適切でした。
 
 <br>
 
@@ -224,7 +224,7 @@ B は件数と回数をツールの実行前の callback で検査します。`l
 {"status": "error", "error_type": "invalid_argument", "message": "limit に 1000 は使えません。1〜20 の整数にして呼び直してください。"}
 ```
 
-回数は[1回の依頼ごとに数え](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/guarded/src/order_support/guards.py#L16-L29)、10回を超えるとツールを実行せずにエラーを返します。
+回数は[1回の依頼ごとに数え](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/guarded/src/order_support/guards.py#L16-L29)、10回を超えるとツールを実行せずにエラーを返します。
 
 :::details 3つの呼び出しの出力（A追加の1回目、B、C）
 `probes.json` から結果に関わる項目を抜き出しました。`returned_orders` は返った注文の件数、`executed` は実行された回数、`blocked` は止められた回数、`raised` は Runner の外まで出た例外です。
@@ -293,9 +293,9 @@ C のテストは118件が通過しました。実際のモデルが必要な1�
 | 検索件数 | 上限なし | 上限なし | 既定10件、最大20件 |
 | キャンセル前の確認 | 揺れた（無し、同意、理由を聞くだけ） | 3回とも文章で同意を求める | 直後の同意だけを有効とする |
 
-C では A で揺れた前提の多くが実装の前に[仕様](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/speckit/specs/001-order-support-agent/spec.md)として決まりました。憲章にはアクセス権限を「ツールのコード側で検証しなければならない」という原則も入り、実装もそのとおりになっています。コードで検証するという方針は、こちらからは指示していません。
+C では A で揺れた前提の多くが実装の前に[仕様](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/speckit/specs/001-order-support-agent/spec.md)として決まりました。憲章にはアクセス権限を「ツールのコード側で検証しなければならない」という原則も入り、実装もそのとおりになっています。コードで検証するという方針はこちらからは指示していません。
 
-一方、C には `except Exception` で例外をまとめて受ける箇所が3つ残りました。障害はエラーとして返りますが、原因の例外はログに残らず、コードの誤りも障害として扱われます。B の lint の設定を C に適用すると、この3か所が[指摘されます](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/results/ruff-speckit.txt)。
+一方、C には `except Exception` で例外をまとめて受ける箇所が3つ残りました。障害はエラーとして返りますが、原因の例外はログに残らず、コードの誤りも障害として扱われます。B の lint の設定を C に適用すると、この3か所が[指摘されます](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/results/ruff-speckit.txt)。
 
 逆に、B で抜けて C で防げたのがモデル名です。B は当初、推測で `gemini-3.5-flash` と書いていました。[公式の廃止予定の一覧](https://aistudio.google.com/docs/deprecations)（2026-12-22 に確認）には、Google AI Studio では利用できなくなったと書かれています。エンドポイントは停止せず（停止日は N/A）、呼び出しは `gemini-3.6-flash` に自動で振り替えられます。lint、型、テストではこの状態を見つけられず、一覧を読んで初めて気づき、`gemini-3.6-flash` に直しました。C は計画の工程で公式の一覧を調べ、現行のモデルを選んでいました。A の3回が選んだ `gemini-2.0-flash` は、同じ一覧の「Deprecated models」（非推奨のモデル）の見出しの下にあり、停止日として2026年6月1日が載っています。一覧の注記によると、表の日付は最短の停止可能日です。今も呼び出せるかは確認していません。
 
@@ -306,14 +306,14 @@ C では A で揺れた前提の多くが実装の前に[仕様](https://github.
 
 | 仮説 | 結果 | 根拠 |
 | --- | --- | --- |
-| 指示文を増やすより、間違えられない環境をコードで作るほうが確実 | 一部支持 | 文章だけの確認は直接の呼び出しで破れ、確認ゲートは破れなかった。ただし C では、文章で仕様を増やしたことがコードの強制につながった |
+| 指示文を増やすより、間違えられない環境をコードで作るほうが確実 | この検証では確かめていない | 生成時の指示文だけを増やした条件は試していない（A は短い1文のみ）。B は守りたい条件とコードで強制する方法を指示に並べ、C は仕様の文章を増やしたので、どちらも文章の効果とコードの効果を分けられない。確認できたのは、文章だけの確認は直接の呼び出しで破れ、確認ゲートは破れなかったことまで |
 | 修正を lint やテストに変換すると、再発を止められる | 一部支持 | ガードを外す8種類の変更をテストが検出した。AI が同じ誤りを繰り返す状況は試していない |
 | 仕様を先に書く開発は前提の固定に役立つが、強制力は文章にとどまる | 前半は支持、後半は一部支持 | 揺れた前提が仕様で決まった。工程に機械的な強制はなく、広い例外捕捉が残ったが、成果物にはコードの強制とテストが含まれた |
 | コードによるガードは、仕様そのものの正しさまでは保証しない | 支持 | B はすべての検査を通ったまま、AI Studio で提供が終わり別モデルに振り替えられるモデル名と、無駄な確認を含んでいた |
 
 この題材で推察に任せて足りたのは、依頼の文面から導ける条件と、動く形にまとめる作業でした。扱うのが自分のデータだけの試作なら、約1分でできる A で足りると考えています。所有者や確認のように破られると他人に影響する条件と、件数や回数のように依頼の文面に現れない条件は、項目として挙げたうえでコードに入れる必要がありました。
 
-この表にない仮説も含めた判定は[検証の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/98ea624f5b3705830b29d54044e2ae46dafb050c/REPORT.md)にあります。
+この表にない仮説も含めた判定は[検証の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/23684140cc6bf66cd5db7bee16d5ba90d568023e/REPORT.md)にあります。
 
 ## 検証の限界
 - 回数が少なく、A と A追加は各3回、B と C は1回です。「6回中5回」などの結果を一般的な割合とは見なせません。B と C の揺れは測れていません。
@@ -335,14 +335,13 @@ ADK の仕様に関することは次のとおりです。
 - 件数の上限20件と回数の上限10回は、この題材のために置いた値です。使い方に合わせて見直します。
 - B では注文の状態を増やすたびに遷移の表とテストの更新が必要です。
 - モデルの提供状況（提供の終了、別モデルへの振り替え、停止日）は B のテストでは分かりません。公式の一覧を確かめる作業が別に必要です。
-- AI にパッケージのインストールを許可する場合は、環境を分けます。今回は最初の3回で、PC 共用の Python 環境に `google-adk` が入り、既存のパッケージも更新されました。その後の生成は使い捨ての仮想環境に切り替えています。
 
 :::message
 次のことは未検証です。
 
-- 実際の Gemini が、不正な呼び出しをどの程度行うか。文章での確認の指示をどの程度守るか（API キーとプロジェクトの設定がなかったため）
-- 残っている悪いコードが、次の生成に真似されるか（すべて空のディレクトリから生成したため）
-- 仕様とコードのガードを最初から組み合わせた場合の結果
+- 実際の Gemini が不正な呼び出しをどの程度行うか、文章での確認の指示をどの程度守るか。API キーとプロジェクトの設定がなかったため未実施で、用意すれば確認できます。費用は見積もっていません。
+- 残っている悪いコードが次の生成に真似されるか。今回はすべて空のディレクトリから生成しており、確認するには A のコードを置いた環境から生成し直す必要があります。
+- 仕様とコードのガードを最初から組み合わせるとどうなるか。確認するには、Spec Kit の憲章に B のガードの原則を加えて作る必要があり、未実施です。
 :::
 
 <br>
