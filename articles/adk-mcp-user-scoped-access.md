@@ -169,7 +169,7 @@ flowchart LR
 | `X-Serverless-Authorization` | 呼び出し元のプログラムの ID トークン | Cloud Run の IAM |
 
 ## MCP の標準の認可との関係
-MCP の仕様には、HTTP で動く MCP サーバーの認可の決まりがあります（[Authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization) と [Security Best Practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)）。2026年12月22日に両ページを読みました。ページに版の日付はなく、本文中の参照から2026-07-28版と推定しています。
+MCP の仕様には、HTTP で動く MCP サーバーの認可の決まりがあります（[Authorization](https://modelcontextprotocol.io/specification/latest/basic/authorization) と [Security Best Practices](https://modelcontextprotocol.io/specification/latest/basic/security_best_practices)）。
 
 ### 仕様の要点
 | 論点 | 仕様の内容 |
@@ -666,7 +666,7 @@ pytest stages/stage1_local/test_s1_compromised_model.py
 - [ ] Agent Runtime へのクエリには1分あたりの上限がある（由来: Google Cloud。このプロジェクトでは1リージョンで30回）。同じプロジェクトの他のエージェントと共有になる。
 - [ ] Agent Identity のトークンは、証明書を使わない HTTP クライアントでは 401 になった（由来: Agent Identity。`iamcredentials.googleapis.com` への呼び出しで観察）。`google-auth` の mTLS 対応の処理を使う。
 - [ ] Agent Gateway を強制にすると、登録していない宛先への通信はすべて止まる（由来: Agent Gateway）。モデル、セッション、ログの送信先も登録と許可の対象になる。
-- [ ] MCP の仕様は、HTTP の MCP サーバーに、自分宛てのトークンだけを受け付けることを求め、トークンのパススルーを禁止している（由来: MCP 仕様。2026年12月22日に読んだページ）。この記事の3-1 はパススルーにあたるので、ID トークンを使い回す構成にするかは、仕様との違いを承知したうえで決める。
+- [ ] MCP の仕様は、HTTP の MCP サーバーに、自分宛てのトークンだけを受け付けることを求め、トークンのパススルーを禁止している（由来: MCP 仕様）。この記事の3-1 はパススルーにあたるので、ID トークンを使い回す構成にするかは、仕様との違いを承知したうえで決める。
 - [ ] MCP の Python ライブラリは、既定では localhost 以外の Host ヘッダーを拒否する（由来: `mcp` 2.3.0 の実装で確認）。Cloud Run で動かすときは `streamable_http_app` の `host` を指定する。
 
 ## 今回の構成に依存すること
