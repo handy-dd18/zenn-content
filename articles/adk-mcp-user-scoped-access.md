@@ -1,5 +1,5 @@
 ---
-title: "共有するAIエージェントでMCPの先のデータをユーザーごとに絞る方法について動かしながら確認する"
+title: "共有エージェントのMCPアクセスをユーザーごとに絞る方法を動かして確認する"
 emoji: "🔑"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "mcp", "identityplatform", "ai"]
