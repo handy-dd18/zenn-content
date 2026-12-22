@@ -1,5 +1,5 @@
 ---
-title: "ADKの注文サポートエージェントで、推察による品質と保証による品質の差について実行して確認する"
+title: "ADKのエージェントで推察による品質と保証による品質の差について実行して確認する"
 emoji: "🛡️"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["adk", "claudecode", "speckit", "python", "ai"]
