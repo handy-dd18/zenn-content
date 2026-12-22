@@ -3,7 +3,7 @@ title: "共有エージェントのMCPアクセス制御を動かして確認す
 emoji: "🔑"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["googlecloud", "adk", "mcp", "identityplatform", "ai"]
-published: false
+published: true
 publication_name: "ariseanalytics"
 ---
 # はじめに
