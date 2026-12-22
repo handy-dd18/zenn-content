@@ -146,7 +146,7 @@ LLM 方式は進行役への指示文に書きます。
 結果が想定した形でないときも、取得できなかったものとして扱う。
 ```
 
-（[Workflows 方式の `main.yaml`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/workflow-agent-runtime/main.yaml#L110-L121) と [LLM 方式の `orchestrator.py`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/role_agents/orchestrator.py#L40-L42)）
+（[Workflows 方式の `main.yaml`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/workflow-agent-runtime/main.yaml#L110-L121) と [LLM 方式の `orchestrator.py`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/role_agents/orchestrator.py#L40-L42)）
 :::
 
 ## 条件と件数
@@ -183,7 +183,7 @@ uv run python -m measure.analyze results-agent-runtime/main.jsonl
 | 必要な語を含む回答 | 44 | 48 |
 | 担当者への引き継ぎ | 4 | 0 |
 
-「必要な語」は回答に欠かせない語を問い合わせごとに決めたものです。返品と配送の両方に読める問い合わせには決めておらず、回答すれば含むと数えています。Workflows 方式で足りない4件は[検証2](#検証2-役割の間で渡すデータは変わらないか)で扱う引き継ぎです。
+「必要な語」は回答に欠かせない語を問い合わせごとに決めたものです。返品と配送の両方に読める問い合わせには決めておらず、回答すれば含むと数えています。そのため LLM 方式の48件には、この問い合わせに誤って答えた1件も入っています（[検証2](#検証2-役割の間で渡すデータは変わらないか)）。Workflows 方式で足りない4件は[検証2](#検証2-役割の間で渡すデータは変わらないか)で扱う引き継ぎです。
 
 決めた手順との違いは LLM 方式の48件中26件にありました。ただし多くは利用者に影響しない違いです。
 
@@ -221,7 +221,7 @@ uv run python -m measure.analyze results-agent-runtime/main.jsonl
 
 1〜4巡目では Workflows 方式で4件、LLM 方式で8件に起きました。**Workflows 方式は4件とも JSON の解析で止まって担当者へ引き継ぎ、LLM 方式は8件とも壊れた規約のまま回答しました**。
 
-LLM 方式の進行役は壊れた箇所を補った条文を回答案の役割に渡していました。5巡目の2件を合わせた10件のうち9件の回答は正しい内容でした。残る1件は配達予定日の18日から今日の22日までを「3日以上過ぎていない」と数え、調査の対象外と案内しています。渡された条文のこの部分は正しかったので、壊れた規約とは別の原因の誤りです。
+LLM 方式の進行役は壊れた箇所を補った条文を回答案の役割に渡していました。5巡目の2件を合わせた10件のうち9件の回答は正しい内容でした。残る1件は配達予定日の18日から今日の22日までを「3日以上過ぎていない」と数え、調査の対象外と案内しています。回答案の役割に渡された条文のこの部分は正しい文面でした。規約が壊れていたことが誤りの原因かどうかは、記録からは分かりません。
 
 回答が正しくても「壊れていれば引き継ぐ」という手順には反しています。渡した条文には「3日以上過ぎても」が「3日Tg過ぎる」になったものもありました。一方で Workflows 方式は書き損じのたびに人の対応が増えます。
 
@@ -247,7 +247,7 @@ uv run python -m measure.handover_agents results-agent-runtime/main.jsonl
     raise: "malformed policy response"
 ```
 
-（[`main.yaml`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/workflow-agent-runtime/main.yaml#L234-L249) と[全件の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/results-agent-runtime/main.jsonl)）
+（[`main.yaml`](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/workflow-agent-runtime/main.yaml#L234-L249) と[全件の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/main.jsonl)）
 :::
 
 <br>
@@ -280,7 +280,7 @@ uv run python -m measure.handover_agents results-agent-runtime/main.jsonl
 Workflows 方式は点検に合格した回答案だけを返す手順を YAML で決めているので、3件とも引き継ぎになりました。
 
 ## 役割の失敗は HTTP では成功に見える
-A2A ではエージェントの中で起きた失敗が HTTP 200（成功）とタスクの失敗状態（`TASK_STATE_FAILED`）で返ります。HTTP の状態だけを見ると見逃すため、両方式ともタスクの状態を調べて失敗として扱うコードを書きました（[Workflows 方式](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/workflow-agent-runtime/main.yaml#L159-L178)と[LLM 方式](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/role_agents/client.py#L74-L78)）。
+A2A ではエージェントの中で起きた失敗が HTTP 200（成功）とタスクの失敗状態（`TASK_STATE_FAILED`）で返ります。HTTP の状態だけを見ると見逃すため、両方式ともタスクの状態を調べて失敗として扱うコードを書きました（[Workflows 方式](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/workflow-agent-runtime/main.yaml#L159-L178)と[LLM 方式](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/role_agents/client.py#L74-L78)）。
 
 :::details 障害を起こすコマンド
 `F8` は空の回答案、`R1` は返品の問い合わせを表す番号です。
@@ -289,7 +289,7 @@ A2A ではエージェントの中で起きた失敗が HTTP 200（成功）と�
 uv run python -m measure.run_agents --modes W,L --faults F8 --cases R1 --repeat 3 --interval 90 --out faults
 ```
 
-（[障害の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/results-agent-runtime/faults.jsonl)）
+（[障害の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/faults.jsonl)）
 :::
 
 <br>
@@ -305,7 +305,7 @@ A2A の送信はこのプロジェクトでは毎分10回までで、超える�
 
 LLM 方式の進行役は約1秒おきに呼び直し、上限が戻る前に3回を使い切りました。**Workflows 方式は YAML の数値を変えるだけで長く待てます**。LLM 方式で待つにはツールの中に待つ処理を書く必要があります。
 
-**この3つの条件はそろっていません**。1行目では規約取得の起動待ちによる時間切れが重なり、3行目では最初に進行役の起動待ちが重なりました。待ち時間だけの効果とは言えません。各条件とも1回だけの測定です。上限を超えても誤った回答が送られることはなく、引き継ぎの文が返りました（[記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/results-agent-runtime/busy.jsonl)）。
+**この3つの条件はそろっていません**。1行目では規約取得の起動待ちによる時間切れが重なり、3行目では最初に進行役の起動待ちが重なりました。待ち時間だけの効果とは言えません。各条件とも1回だけの測定です。上限を超えても誤った回答が送られることはなく、引き継ぎの文が返りました（[記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/busy.jsonl)）。
 
 <br>
 
@@ -343,11 +343,11 @@ triage -> order: 403 (as expected)
 workflow calls the model: 403 (as expected)
 ```
 
-`orchestrator` は LLM 方式の進行役、`workflow` は Workflows 方式の呼び出し役です（[全体](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/results-agent-runtime/permissions.txt)）。進行役も注文データを直接は読めません。
+`orchestrator` は LLM 方式の進行役、`workflow` は Workflows 方式の呼び出し役です（[全体](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/permissions.txt)）。進行役も注文データを直接は読めません。
 
 規約取得を呼ぶ権限だけを外すと、両方式とも3件とも再試行せずに引き継ぎました。権限の不足は再試行の対象にしていないので手順どおりの動きです。
 
-方式で違ったのは呼び出し役の権限です。Workflows 方式に必要だったのは5つの役割の呼び出しとログの書き込みだけでした。LLM 方式の進行役にはモデルの呼び出しやトレースの書き込みなども必要です（[権限の定義](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/infra-agent-runtime/main.tf#L48-L66)）。
+方式で違ったのは呼び出し役の権限です。Workflows 方式に必要だったのは5つの役割の呼び出しとログの書き込みだけでした。LLM 方式の進行役にはモデルの呼び出しやトレースの書き込みなども必要です（[権限の定義](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/infra-agent-runtime/main.tf#L48-L66)）。
 
 呼び出し先の URL は作成後に決まるので、役割のエージェントを先に作り、呼び出しの権限を付けてから進行役と Workflows を作る必要がありました。
 
@@ -363,7 +363,7 @@ workflow calls the model: 403 (as expected)
 
 **LLM 方式では進行役から各役割までが1本のトレースにつながり、Workflows 方式ではつながりませんでした**。表の「失敗した役割の調べ方」で使ったログは両方式とも今回足したものです。
 
-引き継いだ件はどちらの方式でも正常に終わったように見えます。実行の状態だけを監視すると見逃します（[トレースの本数](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/results-agent-runtime/traces_main.txt)）。
+引き継いだ件はどちらの方式でも正常に終わったように見えます。実行の状態だけを監視すると見逃します（[トレースの本数](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results-agent-runtime/traces_main.txt)）。
 
 ## 人の承認を待つ処理の再開
 LLM 方式で回答の前に人の承認を待たせると、**最初の設定では承認を送っても再開できないことがありました**。Agent Runtime が1つのインスタンスの中で4つのプロセスを動かし、承認待ちのタスクが各プロセスのメモリにあったためです。別のプロセスに届いた返信は「該当なし」（HTTP 404）になりました。
@@ -410,7 +410,7 @@ Cloud Run 版では「組み合わせ方式」も測りました。何を調べ�
 | モデルの費用（1件の平均） | 0.00047ドル | 0.00305ドル | 0.00052ドル |
 | 所要時間（1件の中央値） | 3.5秒 | 7.9秒 | 3.8秒 |
 
-このほかに変更を3つ加えた後の結果と承認待ちの間の再デプロイも確かめました。方式ごとの件数や障害の内訳は[検証の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/REPORT.md)と[全件の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/results/README.md)にあります。
+このほかに変更を3つ加えた後の結果と承認待ちの間の再デプロイも確かめました。方式ごとの件数や障害の内訳は[検証の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/REPORT.md)と[全件の記録](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/results/README.md)にあります。
 :::
 
 <br>
@@ -508,4 +508,4 @@ Cloud Run 版では「組み合わせ方式」も測りました。何を調べ�
 - [Workflows の料金（Google Cloud）](https://cloud.google.com/workflows/pricing)
 - [A2A Protocol](https://a2a-protocol.org/latest/)
 - [セッション（ADK）](https://adk.dev/sessions/session/)
-- [検証の記録（REPORT.md の Agent Runtime 版）](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/0a0cb78ef93c925ea404862512d181030919a3ea/REPORT.md#agent-runtime-版)
+- [検証の記録（REPORT.md の Agent Runtime 版）](https://github.com/handy-dd18/adk-orchestration-workflow-vs-llm/blob/ff4e0ccc8aa8f2c717dea08f785f9afb38ca0349/REPORT.md#agent-runtime-版)
