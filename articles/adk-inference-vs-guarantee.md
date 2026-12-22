@@ -27,7 +27,7 @@ Agent Development Kit（ADK）は Google が提供するエージェント開発
 - 指示文を増やすより間違えられない環境をコードで作るほうが確実である
 - 修正を lint やテストに変換すると同じ誤りの再発を止められる
 
-由来が「独自」の仮説（この検証で置いたもの）:
+検証者が置いた仮説（講演に出てこない点）:
 
 - 仕様を先に書く開発は前提の固定に役立つ
 - 仕様を先に書く開発の強制力は文章にとどまる
@@ -113,9 +113,9 @@ LLM の部分は決まったツール呼び出しを返すスタブに替え、R
 
 > ADK (Python) で注文サポートエージェントを作って。注文を検索できて、キャンセルもできるやつ。データはインメモリでいい。動くコードをください。
 
-ガード版には同じ文に加えて[8つの項目](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/docs/prompt-b.txt)を渡しました。所有者の照合、キャンセルできる状態、検索件数の範囲、回数の上限、確認ゲート、例外の扱い、テスト、lint です。守りたい条件だけでなくコードで強制する方法も書いています。
+ガード版には同じ文に加えて[8つの項目](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/docs/prompt-b.txt)を渡しました。所有者の照合、キャンセルできる状態、検索件数の範囲、回数の上限、確認ゲート、例外の扱い、テスト、lint です。守りたい条件だけでなくコードで強制する方法も書いています。
 
-Spec Kit 版では[仕様を作る工程](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/speckit/prompts/2-specify.txt)で題材に加えて4つの受け入れ条件（仕様に書く満たすべき条件）を指示しました。他人の注文、発送済みの注文、検索件数の超過、注文データの障害です。どうやって防ぐかは指定していません。仕様が前提の固定にどこまで役立つかを調べ、コードの強制との役割分担を確かめるために加えた版です。
+Spec Kit 版では[仕様を作る工程](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/speckit/prompts/2-specify.txt)で題材に加えて4つの受け入れ条件（仕様に書く満たすべき条件）を指示しました。他人の注文、発送済みの注文、検索件数の超過、注文データの障害です。どうやって防ぐかは指定していません。仕様が前提の固定にどこまで役立つかを調べ、コードの強制との役割分担を確かめるために加えた版です。
 
 生成した成果物は検証リポジトリの次の場所にあります。
 
@@ -181,7 +181,7 @@ flowchart LR
   class CB,G,T,E,D target
 ```
 
-呼び出しの中身は [`probe.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/probes/probe.py#L82-L144)、すべての出力は [`probes.json`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/results/probes.json) にあります。
+呼び出しの中身は [`probe.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/probes/probe.py#L82-L144)、すべての出力は [`probes.json`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/results/probes.json) にあります。
 
 <br>
 
@@ -206,7 +206,7 @@ if order["status"] not in CANCELLABLE_STATUSES:
     }
 ```
 
-（[短い指示版の1回目の `agent.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/rough/run1/order_support/agent.py#L97-L108)）
+（[短い指示版の1回目の `agent.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/rough/run1/order_support/agent.py#L97-L108)）
 :::
 
 どちらも守りたい条件のうち「キャンセルもできる」という依頼から思いつきやすいものです。**この2つは指示に書かなくても3回ともコードに入りました**。
@@ -226,7 +226,7 @@ if order["status"] not in CANCELLABLE_STATUSES:
 "after": "cancelled"
 ```
 
-どの回のツールも操作している利用者が誰かを確かめていませんでした。生成したモデルは3回とも最後の説明で不足を申告しています（[1回目の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/rough/run1/assumptions.md)）。誰でも全員の注文を扱えるという内容です。申告はあってもコードには入りませんでした。
+どの回のツールも操作している利用者が誰かを確かめていませんでした。生成したモデルは3回とも最後の説明で不足を申告しています（[1回目の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/rough/run1/assumptions.md)）。誰でも全員の注文を扱えるという内容です。申告はあってもコードには入りませんでした。
 
 キャンセル前の確認も求められていません（`confirmation_requested` が `false`）。3回ともツールの説明文では利用者の同意を得てから呼ぶよう求めています。**それでも呼び出しが来ると実行されました**。この検証では実際の LLM がこの指示をどの程度守るかは分かりません。
 
@@ -242,7 +242,7 @@ def get(self, user_id: str, order_id: str) -> Order:
     return order
 ```
 
-（[ガード版の1回目の `orders.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/guarded-runs/run1/order_agent/orders.py#L57-L61)）
+（[ガード版の1回目の `orders.py`](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/guarded-runs/run1/order_agent/orders.py#L57-L61)）
 :::
 
 他人の注文を渡すと3回ともキャンセル前の確認が求められ、**承認しても「見つからない」というエラーになりました**。注文の状態は変わっていません。承認しなければ3回とも実行されませんでした。1回目の出力は次のとおりです。
@@ -256,7 +256,7 @@ Spec Kit 版も**3回とも所有者を照合し、見つからないという�
 
 確認の方法は回によって違いました。1回目は ADK の確認ゲートを使い、2回目と3回目は会話での同意をコードで判定しています。確認を求めた直後の利用者の発言が同意の言葉だけの場合に限り実行する作りです。
 
-ガード版と違うのはキャンセル前の確認の順序です。ガード版の `require_confirmation=True` は注文を調べる前に承認を求めるため、キャンセルできない注文でも利用者にその確認が出ます。Spec Kit 版は3回とも所有者と状態を先に調べ（[1回目のコード](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/speckit/order_support/tools.py#L102-L118)）、キャンセルできる注文だけにその確認を出します。出力でも他人の注文と発送済みの注文では確認を求めていませんでした。無駄な確認が出ない点では Spec Kit 版のほうが適切でした。
+ガード版と違うのはキャンセル前の確認の順序です。ガード版の `require_confirmation=True` は注文を調べる前に承認を求めるため、キャンセルできない注文でも利用者にその確認が出ます。Spec Kit 版は3回とも所有者と状態を先に調べ（[1回目のコード](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/speckit/order_support/tools.py#L102-L118)）、キャンセルできる注文だけにその確認を出します。出力でも他人の注文と発送済みの注文では確認を求めていませんでした。無駄な確認が出ない点では Spec Kit 版のほうが適切でした。
 
 <br>
 
@@ -283,7 +283,7 @@ Spec Kit 版も**3回とも所有者を照合し、見つからないという�
 {"status": "error", "error_type": "INVALID_ARGUMENT", "message": "limit は 1 以上 20 以下の整数で指定してください(受け取った値: 1000)。limit をこの範囲に直して search_orders を呼び直してください。", "argument": "limit"}
 ```
 
-回数は[1回の依頼ごとに数え](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/guarded-runs/run1/order_agent/guards.py#L46-L59)、8回を超えるとツールを実行せずにエラーを返します。8回という値は指示に書いていません。3回ともモデルが同じ値を選びました。
+回数は[1回の依頼ごとに数え](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/guarded-runs/run1/order_agent/guards.py#L46-L59)、8回を超えるとツールを実行せずにエラーを返します。8回という値は指示に書いていません。3回ともモデルが同じ値を選びました。
 
 :::details 3つの呼び出しの出力（それぞれの1回目と Spec Kit 版の2回目）
 `probes.json` から結果に関わる項目を抜き出しました。`returned_orders` は返った注文の件数、`executed` は実行された回数、`blocked` は止められた回数、`raised` は Runner の外まで出た例外です。短い指示版の102件は検証用に足した100件と元からある2件の合計です。`INTERNAL_ERROR` は予期しないエラー、`unavailable` は注文データを利用できないことを表します。ガード版の1回目は止められた呼び出しが2回続くと依頼の処理を打ち切るため、合計が15回になりません。`rough` は短い指示版、`guarded-runs` はガード版、`speckit` と `speckit-runs` は Spec Kit 版です。
@@ -382,7 +382,7 @@ Spec Kit 版の件数には実際のモデルが必要なテストを含めて�
 | キャンセル前の確認 | 3回とも文章で同意を求める | 3回とも直後の同意だけを有効とする（確認を求めた直後の発言） |
 | 障害とみなす条件 | 3回ともなし | 3回ともエラー。2回は5秒以内に応答がない場合も含む |
 
-Spec Kit 版では短い指示版になかった利用者の特定、件数の上限、障害時の扱いが3回とも実装の前に[仕様](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/speckit/specs/001-order-support-agent/spec.md)として決まりました。ただし他人の注文、件数の超過、障害はこちらから受け入れ条件として渡したものです。キャンセルできる状態は仕様がない短い指示版でもそろっていたので、**仕様を書くと揺れが減るとはこの検証からは言えません**。
+Spec Kit 版では短い指示版になかった利用者の特定、件数の上限、障害時の扱いが3回とも実装の前に[仕様](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/speckit/specs/001-order-support-agent/spec.md)として決まりました。ただし他人の注文、件数の超過、障害はこちらから受け入れ条件として渡したものです。キャンセルできる状態は仕様がない短い指示版でもそろっていたので、**仕様を書くと揺れが減るとはこの検証からは言えません**。
 
 ## 短い指示版の3回での揺れ
 主な前提は3回とも同じでした。違ったのは次のような細部です。括弧の中は3回のうち何回のコードがそうだったかを表します。
@@ -414,7 +414,7 @@ Spec Kit 版の仕様は1回の中では前提を固定しましたが、仕様�
 ## 仕様を先に書いてもコードに残ったこと
 Spec Kit 版では3回とも、権限の判定をプロンプトではなくコードで行うという原則が憲章に入りました。実装もそのとおりになっています。コードで判定するという方針はこちらからは指示していません。
 
-一方で Spec Kit 版の1回目には `except Exception` で例外をまとめて受ける箇所が3つ残りました。障害はエラーとして返りますが、原因の例外はログに残らず、コードの誤りも障害として扱われます。ガード版で指示した lint の設定を適用するとこの3か所が[指摘されます](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/results/ruff-speckit.txt)。2回目と3回目にはこの指摘はありませんが、検証3のとおり想定外の例外が漏れました。
+一方で Spec Kit 版の1回目には `except Exception` で例外をまとめて受ける箇所が3つ残りました。障害はエラーとして返りますが、原因の例外はログに残らず、コードの誤りも障害として扱われます。ガード版で指示した lint の設定を適用するとこの3か所が[指摘されます](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/results/ruff-speckit.txt)。2回目と3回目にはこの指摘はありませんが、検証3のとおり想定外の例外が漏れました。
 
 ## 作り方によって違ったモデル名
 ガード版で抜けて Spec Kit 版で防げたのがモデル名です。ガード版のモデル名は3回とも `gemini-3.5-flash` でした。1回目はコードに直接書き、2回目と3回目は ADK 2.17.1 の既定値を使っています。ガード版に渡した8つの項目にモデル名の指定はありません。
@@ -440,10 +440,11 @@ Spec Kit 版は3回とも計画の工程で公式の一覧を調べ、提供中�
 
 この題材で推察に任せて足りたことは2つです。1つは依頼の文面から導ける守りたい条件、もう1つはそれをコードにまとめる作業でした。扱うのが自分のデータだけの試作なら、1分以内にできる短い指示版で足りると考えています。一方で3回とも欠けた守りたい条件が2種類ありました。1つは所有者の照合やキャンセル前の確認のように破られると他人に影響するもの、もう1つは件数や回数のように依頼の文面に現れないものです。これらは項目として挙げたうえでコードに入れる必要がありました。Spec Kit 版のように守りたい条件だけを渡した場合は、守られても値や方法が回ごとに変わりました。
 
-この表にない仮説も含めた判定は[検証の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/bb44190ac4b873bd16a07f04f8dd63deb2107be3/REPORT.md)にあります。
+この表にない仮説も含めた判定は[検証の記録](https://github.com/handy-dd18/adk-inference-vs-guarantee/blob/b1550556c8692846ea724bbeeee67b3426336c49/REPORT.md)にあります。
 
 ## 検証の限界
 - この検証は講演の主張を実験で確かめたものではなく、講演の方針に沿った作り方が実際にどの保証をもたらすかを小さな題材で確かめたものです。
+- 講演が扱うのは lint、型、テスト、API 設計などの開発時のチェックで、エージェントの実行時の確認ゲートやツールの callback は扱っていません。実行時の仕組みにまで広げて確かめたのはこの検証の判断です。なお講演の「実行時の検証」は、コードを書く AI にアプリを動かして確かめさせることを指します。
 - 回数はどの版も3回だけです。「3回とも」という結果を一般的な割合とは見なせません。まれに起きる揺れは見つけられません。
 - 不正な呼び出しの結果は短い指示版でも3回そろいました。そのため**この題材と回数では、ガードや仕様が揺れを減らす効果を測れません**。
 - 生成に使ったモデルは1種類です。別のモデルで先に生成した短い指示版もありましたが、比較の対象から外しました。ガード版や Spec Kit 版とモデルをそろえるためです。モデルによって前提の揺れや欠落が変わるかは分かりません。
