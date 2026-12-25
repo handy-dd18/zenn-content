@@ -3,8 +3,7 @@ title: "マルチエージェントの手順をWorkflowsとLLMで制御する違
 emoji: "🧭"
 type: "tech" # tech: 技術記事 / idea: アイデア
 topics: ["adk", "googlecloud", "workflows", "gemini", "ai"]
-published: false
-publication_name: "ariseanalytics"
+published: true
 ---
 # はじめに
 複数の AI エージェントで1つの業務を処理するときは、どの順で呼び、失敗したらどうするかという手順をどこかで決める必要があります。Google Cloud での手順の置き場所を2つ取り上げ、次のように呼びます。
